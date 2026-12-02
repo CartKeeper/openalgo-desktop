@@ -1,15 +1,50 @@
 //! Yahoo Finance API client
 //!
 //! Provides real-time quotes, historical prices, options chains, and symbol search.
-//! No API key required (unofficial endpoints, rate limited).
+//! No API key required (unofficial endpoints, rate limited). quoteSummary also
+//! needs a cookie and its "crumb" (it answers "Invalid Crumb" without them);
+//! those are fetched once and shared by every client.
+
+use std::time::{Duration, Instant};
 
 use super::ProviderError;
 use super::types::*;
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 
 const YAHOO_SEARCH_URL: &str = "https://query2.finance.yahoo.com/v1/finance/search";
 const YAHOO_CHART_URL: &str = "https://query2.finance.yahoo.com/v8/finance/chart";
 const YAHOO_QUOTE_SUMMARY_URL: &str = "https://query2.finance.yahoo.com/v10/finance/quoteSummary";
+/// Answers 404 but sets the A3 cookie the crumb belongs to.
+const YAHOO_COOKIE_URL: &str = "https://fc.yahoo.com";
+/// query2 first: query1 answered 429 to every crumb request when this was written (2026-12-02).
+const YAHOO_CRUMB_URLS: [&str; 2] = [
+    "https://query2.finance.yahoo.com/v1/test/getcrumb",
+    "https://query1.finance.yahoo.com/v1/test/getcrumb",
+];
+const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+/// A crumb is reused this long, then fetched fresh.
+const SESSION_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The cookie and crumb quoteSummary requires.
+#[derive(Debug, Clone)]
+struct YahooSession {
+    cookie: String,
+    crumb: String,
+    fetched: Instant,
+}
+
+/// Shared by every `YahooClient` (callers build one per request).
+static SESSION: tokio::sync::Mutex<Option<YahooSession>> = tokio::sync::Mutex::const_new(None);
+
+/// A `Cookie` header from `Set-Cookie` values: each one's `name=value` part.
+fn cookie_header<'a>(set_cookies: impl Iterator<Item = &'a str>) -> String {
+    set_cookies
+        .filter_map(|c| c.split(';').next())
+        .map(str::trim)
+        .filter(|c| c.contains('=') && !c.starts_with('='))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 
 /// Yahoo Finance API client
 pub struct YahooClient {
@@ -150,21 +185,89 @@ impl YahooClient {
     /// Best-effort analyst target mean and analyst count. Returns `None` on any
     /// HTTP error, non-2xx status, parse failure, or missing field.
     pub async fn get_target_mean(&self, symbol: &str) -> Option<(f64, i32)> {
-        let url = format!("{}/{}?modules=financialData", YAHOO_QUOTE_SUMMARY_URL, symbol);
-        let resp = self.client
-            .get(&url)
-            .header("User-Agent", "Mozilla/5.0")
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body: serde_json::Value = resp.json().await.ok()?;
+        let body = self.quote_summary(symbol, "financialData").await?;
         let fd = &body["quoteSummary"]["result"][0]["financialData"];
         let mean = fd["targetMeanPrice"]["raw"].as_f64()?;
         let count = fd["numberOfAnalystOpinions"]["raw"].as_i64()?;
         Some((mean, count as i32))
+    }
+}
+
+impl YahooClient {
+    /// One quoteSummary answer, sent with the shared cookie and crumb. A
+    /// rejected crumb (401/403) is replaced once and the request retried.
+    async fn quote_summary(&self, symbol: &str, modules: &str) -> Option<serde_json::Value> {
+        let mut session = self.session(None).await?;
+        for attempt in 0..2 {
+            let resp = self
+                .client
+                .get(format!("{}/{}", YAHOO_QUOTE_SUMMARY_URL, symbol))
+                .query(&[("modules", modules), ("crumb", session.crumb.as_str())])
+                .header("User-Agent", BROWSER_UA)
+                .header("Cookie", &session.cookie)
+                .send()
+                .await
+                .ok()?;
+            let status = resp.status();
+            if (status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN) && attempt == 0 {
+                tracing::info!("Yahoo quoteSummary {} for {}: fetching a new crumb", status, symbol);
+                session = self.session(Some(&session.crumb)).await?;
+                continue;
+            }
+            if !status.is_success() {
+                tracing::warn!("Yahoo quoteSummary {} for {}", status, symbol);
+                return None;
+            }
+            return resp.json().await.ok();
+        }
+        None
+    }
+
+    /// The shared session: the cached one while fresh, else a new one. With
+    /// `rejected`, that crumb failed: a new one is fetched unless another
+    /// request already replaced it.
+    async fn session(&self, rejected: Option<&str>) -> Option<YahooSession> {
+        let mut cached = SESSION.lock().await;
+        if let Some(s) = cached.as_ref() {
+            let fresh = s.fetched.elapsed() < SESSION_TTL;
+            if fresh && rejected.is_none_or(|bad| bad != s.crumb) {
+                return Some(s.clone());
+            }
+        }
+        *cached = self.fetch_session().await;
+        cached.clone()
+    }
+
+    async fn fetch_session(&self) -> Option<YahooSession> {
+        let resp = match self.client.get(YAHOO_COOKIE_URL).header("User-Agent", BROWSER_UA).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("Yahoo cookie request failed: {}", e);
+                return None;
+            }
+        };
+        let cookie = cookie_header(resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()));
+        if cookie.is_empty() {
+            tracing::warn!("Yahoo set no cookie ({})", resp.status());
+            return None;
+        }
+        for url in YAHOO_CRUMB_URLS {
+            let resp = match self.client.get(url).header("User-Agent", BROWSER_UA).header("Cookie", &cookie).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("Yahoo crumb request failed: {}", e);
+                    continue;
+                }
+            };
+            let status = resp.status();
+            let crumb = resp.text().await.unwrap_or_default().trim().to_string();
+            // A refusal comes back as text ("Too Many Requests"), never as a crumb.
+            if status.is_success() && !crumb.is_empty() && !crumb.contains(char::is_whitespace) {
+                return Some(YahooSession { cookie, crumb, fetched: Instant::now() });
+            }
+            tracing::warn!("Yahoo crumb {} from {}", status, url);
+        }
+        None
     }
 }
 
@@ -378,5 +481,34 @@ mod chart_bars_tests {
     fn no_timestamps_is_an_error() {
         let resp = serde_json::json!({"chart": {"result": [{"meta": {}}]}});
         assert!(parse_chart_bars(&resp).is_err());
+    }
+}
+
+#[cfg(test)]
+mod crumb_tests {
+    use super::*;
+
+    #[test]
+    fn the_cookie_header_keeps_each_name_and_value() {
+        let set = [
+            "A3=d=AQAB&S=AQAA; Expires=Thu, 02 Dec 2027 10:00:00 GMT; Domain=.yahoo.com; Secure; HttpOnly",
+            "B=xyz; Path=/",
+            "; junk",
+        ];
+        assert_eq!(cookie_header(set.into_iter()), "A3=d=AQAB&S=AQAA; B=xyz");
+    }
+
+    /// Live (Yahoo, free): `cargo test --lib live_yahoo_target -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_yahoo_target_with_crumb() {
+        let yahoo = YahooClient::new(Client::new());
+        let (mean, count) = yahoo.get_target_mean("NVDA").await.expect("NVDA target");
+        println!("NVDA mean target {mean} from {count} analysts");
+        assert!(mean > 0.0 && count > 0);
+        let crumb = SESSION.lock().await.as_ref().map(|s| s.crumb.clone()).expect("session kept");
+        // The second lookup reuses the session.
+        assert!(yahoo.get_target_mean("AAPL").await.is_some());
+        assert_eq!(SESSION.lock().await.as_ref().map(|s| s.crumb.clone()), Some(crumb));
     }
 }
