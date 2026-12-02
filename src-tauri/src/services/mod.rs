@@ -91,3 +91,4 @@ pub mod symbol_metadata_service;
 pub mod equibles_service;
 pub mod equibles_tools;
 pub mod market_data;
+pub mod fmp_first;

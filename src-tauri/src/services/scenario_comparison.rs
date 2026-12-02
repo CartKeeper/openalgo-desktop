@@ -807,15 +807,24 @@ fn lookup<'a, T>(answer: &'a std::result::Result<Option<T>, ProviderError>, what
     }
 }
 
-/// Class, sector and fund facts per uppercase symbol: two FMP calls each,
-/// eight symbols at a time. Without an FMP client the map is empty, and a
-/// symbol whose lookup failed stays unknown (never guessed to be a stock).
-async fn lookup_classes(fmp: Option<&FmpClient>, symbols: &[String]) -> HashMap<String, Classification> {
-    let Some(fmp) = fmp else { return HashMap::new() };
+/// Class, sector and fund facts per uppercase symbol: fund info and profile
+/// each, FMP first with Equibles as its backup (`fmp_first`), eight symbols at
+/// a time. Without either key the map is empty, and a symbol whose lookup
+/// failed stays unknown (never guessed to be a stock).
+async fn lookup_classes(
+    eq: Option<&crate::services::equibles_service::Equibles>,
+    fmp: Option<&FmpClient>,
+    symbols: &[String],
+) -> HashMap<String, Classification> {
+    use crate::services::fmp_first;
+    if eq.is_none() && fmp.is_none() {
+        return HashMap::new();
+    }
     stream::iter(symbols.iter().cloned())
         .map(|symbol| async move {
-            let (fund, profile) = join(fmp.get_etf_info(&symbol), fmp.get_company_profile(&symbol)).await;
-            let fund = fund.map(|funds| funds.into_iter().next());
+            let (fund, profile) = join(fmp_first::etf_info(eq, fmp, &symbol), fmp_first::company_profile(eq, fmp, &symbol)).await;
+            let fund = fund.map(|s| s.data.into_iter().next());
+            let profile = profile.map(|s| s.data);
             let class = classify(lookup(&fund, "fund info", &symbol), lookup(&profile, "profile", &symbol));
             (symbol.to_uppercase(), class)
         })
@@ -1055,7 +1064,7 @@ impl ScenarioComparisonService {
         };
         let metrics = build_metrics(&holdings_of(&original_positions), &holdings_of(&recommended_positions), closes);
         let mut metrics_movement = metrics_movement_from(&metrics, &original.name, &recommended.name, today);
-        let classes = lookup_classes(fmp.as_ref(), &tradable).await;
+        let classes = lookup_classes(equibles.as_ref(), fmp.as_ref(), &tradable).await;
         let fees = trade_fees(&state.sqlite.get_client_trades(recommended.client_id).unwrap_or_default());
         let violations = state.sqlite.count_unresolved_violations(recommended.client_id).ok();
         let mut health_movement = health_movement_from(

@@ -6,6 +6,7 @@ use crate::providers::fred::FredClient;
 use crate::providers::yahoo::YahooClient;
 use crate::services::equibles_service::Equibles;
 use crate::services::market_data::{self, Chamber};
+use crate::services::fmp_first::{self, Statement, Valuation};
 use crate::providers::types::*;
 use crate::state::AppState;
 use tauri::State;
@@ -165,14 +166,25 @@ fn equibles_and_fmp(state: &State<'_, AppState>) -> Result<(Option<Equibles>, Op
     Ok((equibles, fmp))
 }
 
+/// Both providers for data read FMP first with Equibles as its backup
+/// (`services::fmp_first`). With neither key saved, the error is the one
+/// these commands always gave.
+fn any_fundamentals_source(state: &State<'_, AppState>) -> Result<(Option<Equibles>, Option<FmpClient>), AppError> {
+    let (equibles, fmp) = equibles_and_fmp(state)?;
+    if equibles.is_none() && fmp.is_none() {
+        return Err(AppError::Provider("FMP API key not configured".to_string()));
+    }
+    Ok((equibles, fmp))
+}
+
 /// Get company profile from FMP
 #[tauri::command]
 pub async fn get_company_profile(
     state: State<'_, AppState>,
     symbol: String,
 ) -> Result<Option<CompanyProfile>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_company_profile(&symbol).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::company_profile(equibles.as_ref(), fmp.as_ref(), &symbol).await?.data)
 }
 
 /// Get income statements from FMP
@@ -183,8 +195,9 @@ pub async fn get_income_statement(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_income_statement(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::statements(equibles.as_ref(), fmp.as_ref(), Statement::Income, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get balance sheets from FMP
@@ -195,8 +208,9 @@ pub async fn get_balance_sheet(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_balance_sheet(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::statements(equibles.as_ref(), fmp.as_ref(), Statement::Balance, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get cash flow statements from FMP
@@ -207,8 +221,9 @@ pub async fn get_cash_flow(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_cash_flow(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::statements(equibles.as_ref(), fmp.as_ref(), Statement::CashFlow, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get key financial metrics from FMP
@@ -219,8 +234,9 @@ pub async fn get_key_metrics(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_key_metrics(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::valuation(equibles.as_ref(), fmp.as_ref(), Valuation::KeyMetrics, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get financial ratios from FMP (P/E, P/B, margins, dividend yield, etc. —
@@ -232,8 +248,9 @@ pub async fn get_ratios(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_ratios(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::valuation(equibles.as_ref(), fmp.as_ref(), Valuation::Ratios, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get stock news from FMP
@@ -254,8 +271,8 @@ pub async fn get_analyst_estimates(
     symbol: String,
     limit: Option<i32>,
 ) -> Result<Vec<AnalystEstimate>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_analyst_estimates(&symbol, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::analyst_estimates(equibles.as_ref(), fmp.as_ref(), &symbol, limit.unwrap_or(4)).await?.data)
 }
 
 /// Get price targets from FMP
@@ -275,8 +292,8 @@ pub async fn get_economic_calendar(
     from_date: String,
     to_date: String,
 ) -> Result<Vec<EconomicEvent>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_economic_calendar(&from_date, &to_date).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::economic_calendar(equibles.as_ref(), fmp.as_ref(), &from_date, &to_date).await?.data)
 }
 
 /// Screen stocks via FMP
@@ -285,8 +302,8 @@ pub async fn screen_stocks(
     state: State<'_, AppState>,
     filters: ScreenerFilters,
 ) -> Result<Vec<ScreenerResult>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.screen_stocks(&filters).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::screen_stocks(equibles.as_ref(), fmp.as_ref(), &filters).await?.data)
 }
 
 // ========== FMP Congressional Trading ==========

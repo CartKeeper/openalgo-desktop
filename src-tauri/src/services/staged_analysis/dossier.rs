@@ -22,6 +22,7 @@ use crate::error::Result;
 use crate::providers::fmp::FmpClient;
 use crate::services::equibles_service::Equibles;
 use crate::services::market_data;
+use crate::services::fmp_first::{self, Valuation};
 use crate::providers::fred::FredClient;
 use crate::providers::types::{DailyClose, FredObservation};
 use crate::providers::yahoo::YahooClient;
@@ -498,8 +499,9 @@ async fn fetch_detail(
     to: &str,
 ) -> HoldingDetail {
     let mut detail = HoldingDetail::default();
-    if let Some(fmp) = fmp {
-        match fmp.get_company_profile(symbol).await {
+    if eq.is_some() || fmp.is_some() {
+        // FMP first, Equibles as its backup (`fmp_first`).
+        match fmp_first::company_profile(eq, fmp, symbol).await.map(|s| s.data) {
             Ok(Some(profile)) => {
                 detail.name = Some(profile.company_name).filter(|n| !n.trim().is_empty());
                 detail.sector = profile.sector.filter(|s| !s.trim().is_empty());
@@ -508,17 +510,19 @@ async fn fetch_detail(
                 detail.market_cap = profile.market_cap;
             }
             Ok(None) => {}
-            Err(e) => detail.note_failure("FMP company profiles", symbol, e),
+            Err(e) => detail.note_failure("Company profiles (FMP, Equibles)", symbol, e),
         }
-        match fmp.get_ratios(symbol, "annual", 1).await {
+        match fmp_first::valuation(eq, fmp, Valuation::Ratios, symbol, "annual", 1).await.map(|s| s.data) {
             Ok(rows) => {
                 if let Some(row) = rows.first() {
                     detail.pe = row["priceToEarningsRatio"].as_f64();
                     detail.debt_to_equity = row["debtToEquityRatio"].as_f64();
                 }
             }
-            Err(e) => detail.note_failure("FMP ratios", symbol, e),
+            Err(e) => detail.note_failure("Ratios (FMP, Equibles)", symbol, e),
         }
+    }
+    if let Some(fmp) = fmp {
         match fmp.get_price_target_consensus(symbol).await {
             Ok(consensus) => detail.consensus_target = consensus.and_then(|c| c.target_consensus),
             Err(e) => detail.note_failure("FMP analyst targets", symbol, e),

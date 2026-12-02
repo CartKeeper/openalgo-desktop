@@ -15,7 +15,8 @@ use crate::providers::yahoo::YahooClient;
 use crate::providers::types::{ScenarioPosition, ScreenerFilters};
 use crate::services::ride_report::{client_ride, load_client_market_data};
 use crate::services::equibles_service::Equibles;
-use crate::services::market_data::{self, Chamber};
+use crate::services::market_data::{self, Chamber, Source};
+use crate::services::fmp_first::{self, Index, Statement, Valuation};
 use crate::state::AppState;
 use chrono::{Datelike, Timelike, Utc, Weekday};
 use chrono_tz::America::New_York;
@@ -137,12 +138,12 @@ SOURCES (cite when relevant): Damodaran/NYU Stern historical returns 1928–2024
 ## Available Tools
 You have access to these data retrieval tools:
 1. **get_stock_quote** - Real-time quotes (price, change, volume, market cap, P/E) from Yahoo Finance
-2. **get_company_profile** - Company details (description, sector, employees, CEO) from FMP
+2. **get_company_profile** - Company details (description, sector, employees, CEO) from FMP, with Equibles as backup
 3. **get_stock_news** - Recent news articles for stocks or general market from FMP
-4. **screen_stocks** - Filter stocks by market cap, sector, price, beta, volume, etc. from FMP
-5. **get_financial_statements** - Income statements, balance sheets, cash flow, key metrics from FMP
+4. **screen_stocks** - Filter stocks by market cap, sector, price, beta, volume, etc. from FMP, with Equibles as backup
+5. **get_financial_statements** - Income statements, balance sheets, cash flow, key metrics from FMP, with Equibles as backup
 6. **get_economic_data** - FRED economic indicators (GDP, CPI, unemployment, interest rates, etc.)
-7. **get_congressional_trades** - Recent stock trades (buys/sells) by U.S. Senators and House Representatives from FMP. Use this when users ask about what Congress members are buying/selling, political stock trades, congressional investing, or anything related to Congress and stocks/markets.
+7. **get_congressional_trades** - Stock trades (buys/sells) disclosed by U.S. Senators and House Representatives: one member's or one stock's trades from Equibles (FMP as backup), the latest filings from FMP. Use this when users ask about what Congress members are buying/selling, political stock trades, congressional investing, or anything related to Congress and stocks/markets.
 8. **get_earnings_transcript** - Full text of earnings call transcripts. Use when users ask what a company said on their earnings call, management guidance, or CEO commentary.
 9. **get_insider_trading** - SEC Form 4 insider trading data. Shows buys/sells by executives, directors, and major shareholders. Use when users ask about insider buys, insider confidence, or who's buying/selling inside a company.
 10. **get_market_calendar** - Upcoming earnings dates, IPOs, dividend ex-dates, stock splits. Use when users ask when a company reports earnings, upcoming IPOs, or dividend dates.
@@ -541,12 +542,11 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             .as_str()
             .ok_or_else(|| AppError::Validation("symbol is required".to_string()))?;
 
-        let fmp = Self::get_fmp_client(state)?;
-        let profile = fmp.get_company_profile(symbol).await
+        let (equibles, fmp) = Self::data_sources(state)?;
+        let sourced = fmp_first::company_profile(equibles.as_ref(), fmp.as_ref(), symbol).await
             .map_err(|e| AppError::Provider(e.to_string()))?;
 
-        Ok(serde_json::to_value(&profile)
-            .map_err(|e| AppError::Serialization(e))?)
+        Self::tag_source(&sourced.data, sourced.source, &[])
     }
 
     async fn tool_get_stock_news(
@@ -588,12 +588,10 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             limit: input["limit"].as_i64().map(|v| v as i32).or(Some(20)),
         };
 
-        let fmp = Self::get_fmp_client(state)?;
-        let results = fmp.screen_stocks(&filters).await
+        let (equibles, fmp) = Self::data_sources(state)?;
+        let s = fmp_first::screen_stocks(equibles.as_ref(), fmp.as_ref(), &filters).await
             .map_err(|e| AppError::Provider(e.to_string()))?;
-
-        Ok(serde_json::to_value(&results)
-            .map_err(|e| AppError::Serialization(e))?)
+        Self::tag_source(&s.data, s.source, &[])
     }
 
     async fn tool_get_financial_statements(
@@ -609,38 +607,21 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let period = input["period"].as_str().unwrap_or("annual");
         let limit = input["limit"].as_i64().unwrap_or(4) as i32;
 
-        let fmp = Self::get_fmp_client(state)?;
+        let (equibles, fmp) = Self::data_sources(state)?;
+        let (eq, fmp) = (equibles.as_ref(), fmp.as_ref());
 
-        match statement_type {
-            "income" => {
-                let data = fmp.get_income_statement(symbol, period, limit).await
-                    .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data)
-                    .map_err(|e| AppError::Serialization(e))?)
-            }
-            "balance_sheet" => {
-                let data = fmp.get_balance_sheet(symbol, period, limit).await
-                    .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data)
-                    .map_err(|e| AppError::Serialization(e))?)
-            }
-            "cash_flow" => {
-                let data = fmp.get_cash_flow(symbol, period, limit).await
-                    .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data)
-                    .map_err(|e| AppError::Serialization(e))?)
-            }
-            "key_metrics" => {
-                let data = fmp.get_key_metrics(symbol, period, limit).await
-                    .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data)
-                    .map_err(|e| AppError::Serialization(e))?)
-            }
-            _ => Err(AppError::Validation(format!(
+        let sourced = match statement_type {
+            "income" => fmp_first::statements(eq, fmp, Statement::Income, symbol, period, limit).await,
+            "balance_sheet" => fmp_first::statements(eq, fmp, Statement::Balance, symbol, period, limit).await,
+            "cash_flow" => fmp_first::statements(eq, fmp, Statement::CashFlow, symbol, period, limit).await,
+            "key_metrics" => fmp_first::valuation(eq, fmp, Valuation::KeyMetrics, symbol, period, limit).await,
+            _ => return Err(AppError::Validation(format!(
                 "Invalid statement_type: {}. Must be one of: income, balance_sheet, cash_flow, key_metrics",
                 statement_type
             ))),
         }
+        .map_err(|e| AppError::Provider(e.to_string()))?;
+        Ok(serde_json::Value::Array(sourced.data))
     }
 
     async fn tool_get_economic_data(
@@ -685,12 +666,12 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let (trades, source) = if let Some(symbol) = symbol {
             let s = market_data::congress_trades_by_ticker(equibles.as_ref(), symbol, limit).await
                 .map_err(|e| AppError::Provider(e.to_string()))?;
-            (s.data, s.source.as_str())
+            (s.data, s.source)
         } else if let Some(name) = name {
             let fmp = Self::get_fmp_client(state).ok();
             let s = market_data::congress_trades_by_member(equibles.as_ref(), fmp.as_ref(), name, chamber).await
                 .map_err(|e| AppError::Provider(e.to_string()))?;
-            (s.data, s.source.as_str())
+            (s.data, s.source)
         } else {
             let fmp = Self::get_fmp_client(state)?;
             let latest = match chamber {
@@ -698,10 +679,10 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
                 Chamber::House => fmp.get_house_trades(0, limit).await,
             }
             .map_err(|e| AppError::Provider(e.to_string()))?;
-            (latest, "fmp")
+            (latest, Source::Fmp)
         };
         let trades: Vec<_> = trades.into_iter().take(limit.max(1) as usize).collect();
-        Ok(serde_json::json!({ "source": source, "trades": trades }))
+        Self::tag_source(&trades, source, &[])
     }
 
     // ---------- New FMP tool implementations ----------
@@ -716,9 +697,10 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             .ok_or_else(|| AppError::Validation("year is required".to_string()))? as i32;
         let quarter = input["quarter"].as_i64().map(|v| v as i32);
 
-        let fmp = Self::get_fmp_client(state)?;
-        let transcripts = fmp.get_earnings_call_transcript(symbol, year, quarter).await
+        let (equibles, fmp) = Self::data_sources(state)?;
+        let sourced = fmp_first::earnings_transcript(equibles.as_ref(), fmp.as_ref(), symbol, year, quarter).await
             .map_err(|e| AppError::Provider(e.to_string()))?;
+        let (transcripts, source) = (sourced.data, sourced.source);
 
         // Truncate content to avoid overwhelming the context
         let truncated: Vec<serde_json::Value> = transcripts.iter().map(|t| {
@@ -737,7 +719,7 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             })
         }).collect();
 
-        Ok(serde_json::Value::Array(truncated))
+        Self::tag_source(&truncated, source, &[])
     }
 
     async fn tool_get_insider_trading(
@@ -753,7 +735,7 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let sourced = market_data::insider_trades(equibles.as_ref(), fmp.as_ref(), symbol, limit).await
             .map_err(|e| AppError::Provider(e.to_string()))?;
 
-        Ok(serde_json::json!({ "source": sourced.source.as_str(), "trades": sourced.data }))
+        Self::tag_source(&sourced.data, sourced.source, &[])
     }
 
     async fn tool_get_market_calendar(
@@ -767,25 +749,29 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let to_date = input["to_date"].as_str()
             .ok_or_else(|| AppError::Validation("to_date is required".to_string()))?;
 
-        let fmp = Self::get_fmp_client(state)?;
-
         match calendar_type {
             "earnings" => {
-                let data = fmp.get_earnings_calendar(from_date, to_date).await
+                let (equibles, fmp) = Self::data_sources(state)?;
+                let s = fmp_first::earnings_calendar(equibles.as_ref(), fmp.as_ref(), from_date, to_date).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
+                Self::tag_source(&s.data, s.source, &[])
             }
             "ipo" => {
-                let data = fmp.get_ipo_calendar(from_date, to_date).await
+                let (equibles, fmp) = Self::data_sources(state)?;
+                let s = fmp_first::ipo_calendar(equibles.as_ref(), fmp.as_ref(), from_date, to_date).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
+                // Equibles lists registrations by their latest filing, not scheduled IPO dates.
+                let note = serde_json::json!("date is the latest SEC filing date, not a scheduled IPO date");
+                Self::tag_source(&s.data, s.source, &[("date_note", note)])
             }
             "dividends" => {
+                let fmp = Self::get_fmp_client(state)?;
                 let data = fmp.get_dividend_calendar(from_date, to_date).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
                 Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
             }
             "splits" => {
+                let fmp = Self::get_fmp_client(state)?;
                 let data = fmp.get_stock_split_calendar(from_date, to_date).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
                 Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
@@ -809,16 +795,21 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
 
         match data_type {
             "info" => {
-                let data = fmp?.get_etf_info(symbol).await
+                let equibles = Equibles::from_state(state)?;
+                let fmp = fmp.ok();
+                if equibles.is_none() && fmp.is_none() {
+                    return Err(Self::get_fmp_client(state).err().unwrap_or_else(|| AppError::Provider("FMP API key not configured".into())));
+                }
+                let s = fmp_first::etf_info(equibles.as_ref(), fmp.as_ref(), symbol).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
+                Self::tag_source(&s.data, s.source, &[])
             }
             "holdings" => {
                 let equibles = Equibles::from_state(state)?;
                 let sourced = market_data::etf_holdings(equibles.as_ref(), fmp.ok().as_ref(), symbol).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
                 let (holdings, as_of) = sourced.data;
-                Ok(serde_json::json!({ "source": sourced.source.as_str(), "as_of": as_of, "holdings": holdings }))
+                Self::tag_source(&holdings, sourced.source, &[("as_of", serde_json::json!(as_of))])
             }
             _ => Err(AppError::Validation(format!(
                 "Invalid data_type: {}. Must be 'info' or 'holdings'", data_type
@@ -869,21 +860,18 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let index = input["index"].as_str()
             .ok_or_else(|| AppError::Validation("index is required".to_string()))?;
 
-        let fmp = Self::get_fmp_client(state)?;
-
-        let data = match index {
-            "sp500" => fmp.get_sp500_constituents().await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
-            "nasdaq" => fmp.get_nasdaq_constituents().await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
-            "dowjones" => fmp.get_dowjones_constituents().await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
+        let index = match index {
+            "sp500" => Index::Sp500,
+            "nasdaq" => Index::Nasdaq100,
+            "dowjones" => Index::DowJones,
             _ => return Err(AppError::Validation(format!(
                 "Invalid index: {}. Must be 'sp500', 'nasdaq', or 'dowjones'", index
             ))),
         };
-
-        Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
+        let (equibles, fmp) = Self::data_sources(state)?;
+        let s = fmp_first::index_constituents(equibles.as_ref(), fmp.as_ref(), index).await
+            .map_err(|e| AppError::Provider(e.to_string()))?;
+        Self::tag_source(&s.data, s.source, &[])
     }
 
     // ========== Broker Account & Clients ==========
@@ -1561,6 +1549,39 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
     // ========== Helpers ==========
 
     /// Get FMP client with API key from the database
+    /// Equibles and FMP, each when its key is saved; with neither, the error
+    /// the FMP tools always gave.
+    fn data_sources(state: &AppState) -> Result<(Option<Equibles>, Option<FmpClient>)> {
+        let equibles = Equibles::from_state(state)?;
+        let fmp = Self::get_fmp_client(state);
+        match (equibles, fmp) {
+            (None, Err(e)) => Err(e),
+            (equibles, fmp) => Ok((equibles, fmp.ok())),
+        }
+    }
+
+    /// `items` as JSON, each row tagged `"source": "equibles"` (with `extra`
+    /// fields) when Equibles answered; FMP answers are left as they were. A list
+    /// stays a list, so the tool cut still shows its first 10 rows.
+    fn tag_source<T: Serialize>(items: &T, source: Source, extra: &[(&str, serde_json::Value)]) -> Result<serde_json::Value> {
+        let mut value = serde_json::to_value(items).map_err(AppError::Serialization)?;
+        if source == Source::Equibles {
+            let tag = |row: &mut serde_json::Value| {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("source".to_string(), serde_json::json!("equibles"));
+                    for (k, v) in extra {
+                        obj.insert((*k).to_string(), v.clone());
+                    }
+                }
+            };
+            match &mut value {
+                serde_json::Value::Array(rows) => rows.iter_mut().for_each(tag),
+                row => tag(row),
+            }
+        }
+        Ok(value)
+    }
+
     pub(crate) fn get_fmp_client(state: &AppState) -> Result<FmpClient> {
         let api_key = state
             .sqlite

@@ -426,15 +426,16 @@ impl PortfolioAnalyticsService {
         // Sector lookups cost one or two FMP calls per symbol: only with a sector
         // target, and only for symbols this session has not seen.
         let (sectors, failed) = if wants_sector_lookup(&targets) {
-            match Self::fmp_client(state)? {
-                Some(fmp) => Self::sectors(&fmp, &symbols).await,
-                None => {
-                    notes.push(
-                        "FMP API key not configured: sectors are unknown, so sector targets cannot be measured."
-                            .to_string(),
-                    );
-                    (SECTOR_CACHE.split(&symbols).0, Vec::new())
-                }
+            let fmp = Self::fmp_client(state)?;
+            let equibles = crate::services::equibles_service::Equibles::from_state(state)?;
+            if fmp.is_some() || equibles.is_some() {
+                Self::sectors(equibles.as_ref(), fmp.as_ref(), &symbols).await
+            } else {
+                notes.push(
+                    "No FMP or Equibles API key configured: sectors are unknown, so sector targets cannot be measured."
+                        .to_string(),
+                );
+                (SECTOR_CACHE.split(&symbols).0, Vec::new())
             }
         } else {
             (SECTOR_CACHE.split(&symbols).0, Vec::new())
@@ -467,18 +468,20 @@ impl PortfolioAnalyticsService {
         Ok((holdings, cash, targets, notes))
     }
 
-    /// Sector per symbol: the session cache first, then FMP for the rest with at
-    /// most `FETCH_CONCURRENCY` lookups in flight. Returns the sectors known and
-    /// the symbols whose lookup failed (not cached, so a later load retries them).
+    /// Sector per symbol: the session cache first, then FMP (Equibles as its
+    /// backup) for the rest with at most `FETCH_CONCURRENCY` lookups in flight.
+    /// Returns the sectors known and the symbols whose lookup failed (not cached,
+    /// so a later load retries them).
     async fn sectors(
-        fmp: &FmpClient,
+        eq: Option<&crate::services::equibles_service::Equibles>,
+        fmp: Option<&FmpClient>,
         symbols: &BTreeSet<String>,
     ) -> (HashMap<String, Option<String>>, Vec<String>) {
         let (mut known, missing) = SECTOR_CACHE.split(symbols);
         let requests: Vec<_> = missing
             .into_iter()
             .map(|symbol| async move {
-                let sector = Self::sector_of(fmp, &symbol).await;
+                let sector = Self::sector_of(eq, fmp, &symbol).await;
                 (symbol, sector)
             })
             .collect();
@@ -503,8 +506,13 @@ impl PortfolioAnalyticsService {
     /// The FMP profile's sector; an ETF (no sector, but listed by etf-info) is
     /// "ETF"; `Ok(None)` when FMP knows the symbol but gives it no sector; `Err`
     /// when a call failed and the answer is unknown.
-    async fn sector_of(fmp: &FmpClient, symbol: &str) -> std::result::Result<Option<String>, ()> {
-        let profile_failed = match fmp.get_company_profile(symbol).await {
+    async fn sector_of(
+        eq: Option<&crate::services::equibles_service::Equibles>,
+        fmp: Option<&FmpClient>,
+        symbol: &str,
+    ) -> std::result::Result<Option<String>, ()> {
+        use crate::services::fmp_first;
+        let profile_failed = match fmp_first::company_profile(eq, fmp, symbol).await.map(|s| s.data) {
             Ok(Some(profile)) => {
                 if let Some(sector) = profile.sector.filter(|sector| !sector.trim().is_empty()) {
                     return Ok(Some(sector));
@@ -520,7 +528,7 @@ impl PortfolioAnalyticsService {
                 true
             }
         };
-        match fmp.get_etf_info(symbol).await {
+        match fmp_first::etf_info(eq, fmp, symbol).await.map(|s| s.data) {
             Ok(info) if !info.is_empty() => Ok(Some("ETF".to_string())),
             Ok(_) if !profile_failed => Ok(None),
             Ok(_) => Err(()),

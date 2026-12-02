@@ -57,18 +57,18 @@ fn no_fmp() -> ProviderError {
     ProviderError::NoApiKey("FMP".to_string())
 }
 
-fn warn_equibles(what: &str, symbol: &str, err: &EquiblesError) {
+pub(crate) fn warn_equibles(what: &str, symbol: &str, err: &EquiblesError) {
     match err {
         EquiblesError::NotFound(_) => info!("{what} for {symbol}: Equibles has none ({err})"),
         _ => warn!("{what} for {symbol}: Equibles failed: {err}"),
     }
 }
 
-fn rows(body: &Value) -> &[Value] {
+pub(crate) fn rows(body: &Value) -> &[Value] {
     body["data"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn opt_str(v: &Value) -> Option<String> {
+pub(crate) fn opt_str(v: &Value) -> Option<String> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 

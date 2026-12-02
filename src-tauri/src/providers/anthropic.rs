@@ -234,7 +234,7 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_company_profile".to_string(),
-            description: "Get detailed company profile including description, sector, industry, market cap, CEO, number of employees, IPO date, and website. Uses Financial Modeling Prep data.".to_string(),
+            description: "Get detailed company profile including description, sector, industry, market cap, CEO, number of employees, IPO date, and website. From Financial Modeling Prep, with Equibles as the backup (an Equibles profile, marked \"source\": \"equibles\", has no market cap, price, beta, CEO, employees or IPO date).".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -266,7 +266,7 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "screen_stocks".to_string(),
-            description: "Screen and filter stocks based on criteria like market cap, price, sector, industry, beta, volume, and more. Uses Financial Modeling Prep screener.".to_string(),
+            description: "Screen and filter stocks based on criteria like market cap, price, sector, industry, beta, volume, and more. Uses the Financial Modeling Prep screener, with the Equibles screener as the backup for screens that filter by none of beta, volume, exchange or ETFs.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -328,7 +328,7 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_financial_statements".to_string(),
-            description: "Get financial statements (income statement, balance sheet, or cash flow) for a company. Also supports key financial metrics/ratios. Uses Financial Modeling Prep data.".to_string(),
+            description: "Get financial statements (income statement, balance sheet, or cash flow) for a company. Also supports key financial metrics/ratios. From Financial Modeling Prep, with Equibles as the backup (rows marked \"source\": \"equibles\"; its key metrics are the current valuation multiples only).".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -618,7 +618,7 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_price_history".to_string(),
-            description: "Get daily closing prices for a stock over the last 1 month to 1 year, with derived 30-day numbers: net_move_30d_pct (net change over the last 30 trading days), daily_swing_pct (average absolute day-over-day move over the last 30 days), and high_30d / low_30d (highest and lowest close over the last 30 closes). Data comes from Financial Modeling Prep, with Yahoo Finance as the fallback; the result's \"source\" says which one answered. \"bars\" holds at most the 60 most recent days (date, close, volume) and \"bars_total\" is the full count the derived numbers were computed from. The derived numbers are null when fewer than 30 (high/low) or 31 (net move, swing) closes are available, which happens with the 1mo range. Use for price trend, momentum, volatility, and how far a stock has moved recently.".to_string(),
+            description: "Get daily closing prices for a stock over the last 1 month to 1 year, with derived 30-day numbers: net_move_30d_pct (net change over the last 30 trading days), daily_swing_pct (average absolute day-over-day move over the last 30 days), and high_30d / low_30d (highest and lowest close over the last 30 closes). Data comes from Equibles, then Financial Modeling Prep, then Yahoo Finance; the result's \"source\" says which one answered. \"bars\" holds at most the 60 most recent days (date, close, volume) and \"bars_total\" is the full count the derived numbers were computed from. The derived numbers are null when fewer than 30 (high/low) or 31 (net move, swing) closes are available, which happens with the 1mo range. Use for price trend, momentum, volatility, and how far a stock has moved recently.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
