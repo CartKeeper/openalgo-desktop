@@ -1,6 +1,6 @@
 # Equibles as the primary data provider — design
 
-Date: 2026-12-01 · Status: approved 2026-12-01 — FMP first for the three multi-year statements (Equibles their backup); both tables approved; all four phases.
+Date: 2026-12-01 · Status: built 2026-12-02, all four phases (commits 65b62820, 1007239a, b0ed45ed, 5ce1c99a, 9eb721c0). Approved 2026-12-01 — FMP first for the three multi-year statements (Equibles their backup); both tables approved.
 
 ## Decisions (Jason, 2026-12-01)
 
