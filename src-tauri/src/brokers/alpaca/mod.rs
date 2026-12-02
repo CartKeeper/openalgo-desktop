@@ -282,6 +282,12 @@ struct AlpacaOrder {
     trail_percent: Option<String>,
     #[serde(default)]
     hwm: Option<String>,
+    /// Shared by every order of a bracket, oto or oco group (its buy, sell and stop).
+    #[serde(default)]
+    group_id: Option<String>,
+    /// The order's part in its group: "entry", "take_profit" or "stop_loss".
+    #[serde(default)]
+    group_role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1378,10 +1384,49 @@ fn parse_auth_token(auth_token: &str) -> Result<(String, String)> {
     Ok((parts[0].to_string(), parts[1].to_string()))
 }
 
+/// Groups whose entry (a bracket's buy) is still working: their exits really
+/// are waiting for it.
+fn groups_awaiting_entry(orders: &[AlpacaOrder]) -> std::collections::HashSet<String> {
+    orders
+        .iter()
+        .filter(|o| o.group_role.as_deref() == Some("entry"))
+        .filter(|o| {
+            !matches!(
+                o.status.as_str(),
+                "filled" | "canceled" | "expired" | "rejected" | "replaced" | "done_for_day"
+            )
+        })
+        .filter_map(|o| o.group_id.clone())
+        .collect()
+}
+
+/// Alpaca keeps a bracket's sell and stop "held" until its buy fills, and keeps
+/// the stop "held" afterwards too while it watches the price itself (only one
+/// exit can sit at the exchange). So a held exit whose buy is no longer working
+/// is armed: an open order. A held exit whose buy is still working, or a held
+/// order with no group, stays HELD ("waiting for buy").
+fn order_status(o: &AlpacaOrder, awaiting_entry: &std::collections::HashSet<String>) -> String {
+    if o.status != "held" {
+        return map_order_status(&o.status);
+    }
+    let is_exit = matches!(o.group_role.as_deref(), Some("take_profit" | "stop_loss"));
+    let status = match &o.group_id {
+        Some(group) if is_exit && !awaiting_entry.contains(group) => "OPEN",
+        _ => "HELD",
+    };
+    tracing::debug!(
+        "alpaca: held {} {} {} (group {:?}, role {:?}) reads as {}",
+        o.symbol, o.side, o.id, o.group_id, o.group_role, status
+    );
+    status.to_string()
+}
+
 fn map_alpaca_orders(orders: Vec<AlpacaOrder>) -> Vec<Order> {
+    let awaiting_entry = groups_awaiting_entry(&orders);
     orders
         .into_iter()
         .map(|o| {
+            let status = order_status(&o, &awaiting_entry);
             let qty = parse_f64_or_zero(o.qty.as_deref());
             let filled = parse_f64_or_zero(o.filled_qty.as_deref());
             let pending = qty - filled;
@@ -1400,7 +1445,7 @@ fn map_alpaca_orders(orders: Vec<AlpacaOrder>) -> Vec<Order> {
                 average_price: parse_f64_or_zero(o.filled_avg_price.as_deref()),
                 order_type: map_order_type_back(&o.order_type),
                 product: "CNC".to_string(),
-                status: map_order_status(&o.status),
+                status,
                 validity: o.time_in_force.to_uppercase(),
                 order_timestamp: o.created_at,
                 exchange_timestamp: o.filled_at,
@@ -1609,6 +1654,58 @@ mod order_body_tests {
         assert_eq!(map_order_status("held"), "HELD");
         assert_eq!(map_order_status("new"), "OPEN");
         assert_eq!(map_order_status("something_else"), "UNKNOWN");
+    }
+
+    fn alpaca_order(id: &str, side: &str, status: &str, group: Option<&str>, role: Option<&str>) -> AlpacaOrder {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "symbol": "CMI", "side": side, "type": "limit", "status": status,
+            "time_in_force": "gtc", "group_id": group, "group_role": role,
+        }))
+        .unwrap()
+    }
+
+    fn statuses(orders: Vec<AlpacaOrder>) -> Vec<String> {
+        map_alpaca_orders(orders).into_iter().map(|o| o.status).collect()
+    }
+
+    #[test]
+    fn a_brackets_exits_wait_while_its_buy_is_working() {
+        let book = vec![
+            alpaca_order("buy", "buy", "new", Some("g1"), Some("entry")),
+            alpaca_order("sell", "sell", "held", Some("g1"), Some("take_profit")),
+            alpaca_order("stop", "sell", "held", Some("g1"), Some("stop_loss")),
+        ];
+        assert_eq!(statuses(book), ["OPEN", "HELD", "HELD"]);
+        // A partly filled buy hasn't switched its exits on yet either.
+        let book = vec![
+            alpaca_order("buy", "buy", "partially_filled", Some("g1"), Some("entry")),
+            alpaca_order("stop", "sell", "held", Some("g1"), Some("stop_loss")),
+        ];
+        assert_eq!(statuses(book)[1], "HELD");
+    }
+
+    #[test]
+    fn once_the_buy_fills_the_held_stop_is_armed() {
+        // As the Order Book showed CMI after its buy filled: the sell went to
+        // "new" and the stop stayed "held" while Alpaca watches the price.
+        let book = vec![
+            alpaca_order("sell", "sell", "new", Some("g1"), Some("take_profit")),
+            alpaca_order("buy", "buy", "filled", Some("g1"), Some("entry")),
+            alpaca_order("stop", "sell", "held", Some("g1"), Some("stop_loss")),
+        ];
+        assert_eq!(statuses(book), ["OPEN", "COMPLETE", "OPEN"]);
+        // An open-orders list leaves out the filled buy: still armed.
+        let open_only = vec![alpaca_order("stop", "sell", "held", Some("g1"), Some("stop_loss"))];
+        assert_eq!(statuses(open_only), ["OPEN"]);
+    }
+
+    #[test]
+    fn a_held_order_outside_a_group_stays_held() {
+        assert_eq!(statuses(vec![alpaca_order("x", "sell", "held", None, None)]), ["HELD"]);
+        assert_eq!(
+            statuses(vec![alpaca_order("x", "buy", "held", Some("g2"), Some("entry"))]),
+            ["HELD"]
+        );
     }
 
     #[test]
