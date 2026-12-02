@@ -1,7 +1,7 @@
-import { hasAttachedStop } from '@/lib/orderExplain'
+import { hasAttachedStop, hasAttachedTarget } from '@/lib/orderExplain'
 import type { OrderRecommendation } from '@/types/actionQueue'
 
-const HEADER = 'symbol,exchange,side,quantity,price,stop,rationale'
+const HEADER = 'symbol,exchange,side,quantity,price,stop,sell,rationale'
 const ROW_TERMINATOR = '\r\n'
 
 /**
@@ -30,9 +30,17 @@ function stopField(item: OrderRecommendation): string {
 }
 
 /**
+ * The sell price for the `sell` column: a buy's attached sell (a ladder buy's
+ * take-profit at the old high). Empty when there is none or it isn't priced yet.
+ */
+function sellField(item: OrderRecommendation): string {
+  return hasAttachedTarget(item) && (item.takeProfit ?? 0) > 0 ? (item.takeProfit as number).toFixed(2) : ''
+}
+
+/**
  * Format a list of order recommendations as RFC 4180 CSV.
  * Always returns the header row; each item contributes one data row.
- * Price and stop are always rendered with two decimal places.
+ * Price, stop and sell are always rendered with two decimal places.
  */
 export function formatRecommendationsAsCsv(items: OrderRecommendation[]): string {
   const rows = items.map((item) => {
@@ -43,6 +51,7 @@ export function formatRecommendationsAsCsv(items: OrderRecommendation[]): string
       String(item.quantity),
       item.price.toFixed(2),
       stopField(item),
+      sellField(item),
       item.rationale,
     ].map(escapeCsvField)
     return fields.join(',')
