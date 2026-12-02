@@ -126,3 +126,7 @@ playwright-report/
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# Data backups set aside in DO_NOT_DELETE/ subfolders (database files, SQL dumps
+# of client records). They stay on disk and out of git.
+DO_NOT_DELETE/*/
