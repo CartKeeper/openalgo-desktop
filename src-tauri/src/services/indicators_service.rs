@@ -643,6 +643,35 @@ mod tests {
         assert!(v[14..].iter().all(|x| *x == Some(100.0)), "{:?}", &v[14..]);
     }
 
+    /// Wilder's RSI(14) reference series (StockCharts; TA-Lib and TradingView
+    /// agree). The old `ta` 0.5 crate smoothed with a plain EMA and returned
+    /// 70.24 for the first value. Reference values from PR #10 by Mattbusel.
+    #[test]
+    fn rsi_matches_wilders_reference_series() {
+        let closes = [
+            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03,
+            45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64,
+        ];
+        let expected = [70.4641, 66.2496, 66.4809, 69.3469, 66.2947, 57.9150];
+        let data = bars_from_closes(&closes);
+
+        // The catalog path (charts, the AI, the indicator command).
+        let r = compute(spec("RSI"), &data, &params(&[("period", 14.0)])).unwrap();
+        let v = &r.outputs[0].1;
+        assert!(v[..14].iter().all(Option::is_none));
+        for (got, want) in v[14..].iter().zip(expected) {
+            let got = got.expect("a value after the lookback");
+            assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
+        }
+
+        // The backtester's entry point (RsiThreshold reads this).
+        let legacy = compute_rsi(&data, 14);
+        assert!(legacy.values[..14].iter().all(|p| p.value.is_nan()));
+        for (point, want) in legacy.values[14..].iter().zip(expected) {
+            assert!((point.value - want).abs() < 1e-3, "got {}, want {want}", point.value);
+        }
+    }
+
     // --- multi-output ----------------------------------------------------
 
     #[test]
