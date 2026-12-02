@@ -13,13 +13,14 @@ import {
 describe('Navigation Config', () => {
   describe('navItems', () => {
     it('contains the expected main navigation items', () => {
-      expect(navItems).toHaveLength(8)
+      // Every sidebar item, flattened in sidebar order (the mobile menu uses it).
+      expect(navItems).toEqual(sidebarGroups.flatMap((g) => g.items))
 
       const labels = navItems.map((item) => item.label)
       expect(labels).toContain('Dashboard')
       expect(labels).toContain('Orderbook')
       expect(labels).toContain('Positions')
-      expect(labels).toContain('Strategy')
+      expect(labels).toContain('Strategies')
     })
 
     it('all items have required properties', () => {
@@ -38,9 +39,9 @@ describe('Navigation Config', () => {
       expect(bottomNavItems).toHaveLength(5)
     })
 
-    it('has the correct order: Dashboard, Orderbook, Tradebook, Positions, Strategy', () => {
+    it('has the correct order: Dashboard, Orderbook, Tradebook, Positions, Research', () => {
       const labels = bottomNavItems.map((item) => item.label)
-      expect(labels).toEqual(['Dashboard', 'Orderbook', 'Tradebook', 'Positions', 'Strategy'])
+      expect(labels).toEqual(['Dashboard', 'Orderbook', 'Tradebook', 'Positions', 'Research'])
     })
   })
 
@@ -67,7 +68,7 @@ describe('Navigation Config', () => {
       const labels = profileMenuItems.map((item) => item.label)
       expect(labels).toContain('Profile')
       expect(labels).toContain('API Key')
-      expect(labels).toContain('Holdings')
+      expect(labels).toContain('Data Providers')
     })
   })
 
