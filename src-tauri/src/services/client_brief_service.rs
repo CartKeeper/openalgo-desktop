@@ -101,6 +101,18 @@ pub(crate) struct PricedRow {
     pub gain_pct: Option<f64>,
 }
 
+/// The Equibles section (short interest, insider sentiment) for these rows'
+/// holdings, largest first: fetched for the five largest, cached data for the
+/// rest. Empty without an Equibles key or data.
+pub(crate) async fn equibles_section(state: &AppState, rows: &[&PricedRow]) -> String {
+    use crate::services::equibles_context;
+    let equibles = crate::services::equibles_service::Equibles::from_state(state).ok().flatten();
+    let mut by_value: Vec<&&PricedRow> = rows.iter().filter(|r| r.market_value.is_some()).collect();
+    by_value.sort_by(|a, b| b.market_value.partial_cmp(&a.market_value).unwrap_or(std::cmp::Ordering::Equal));
+    let symbols: Vec<String> = by_value.iter().map(|r| r.symbol.clone()).collect();
+    equibles_context::section(&equibles_context::holdings_lines(equibles.as_ref(), &symbols).await)
+}
+
 /// Price `(symbol, quantity, avg_cost)` rows with `quotes` (keyed by uppercase
 /// symbol). No quote means no price — never $0. A $0 cost has no gain %.
 pub(crate) fn price_rows(rows: &[(String, f64, f64)], quotes: &HashMap<String, f64>) -> Vec<PricedRow> {
@@ -298,8 +310,9 @@ impl ClientBriefService {
         let (generated_date, prices_as_of) = generation_times();
         let account = AccountContext::new(account_type.as_deref());
 
+        let equibles = equibles_section(state, &rows.iter().collect::<Vec<_>>()).await;
         let user_prompt = build_user_prompt(
-            &client, &account, &prices_as_of, &rows, &holdings, &open_orders, &violations,
+            &client, &account, &prices_as_of, &rows, &holdings, &open_orders, &violations, &equibles,
         );
         let mut brief = Self::ask_claude(state, &api_key, user_prompt).await?;
         let facts = brief_facts(account.label, &rows, &prices_as_of);
@@ -349,6 +362,7 @@ impl ClientBriefService {
         ));
         push_positions(&mut s, &rows, &HashMap::new());
         push_enumerated(&mut s, &rows);
+        s.push_str(&equibles_section(state, &rows.iter().collect::<Vec<_>>()).await);
         s.push_str("\n# Task\nProduce the four-movement brief analyzing THIS scenario. Use the positions above as the source of truth — do not invent positions or fabricate prices/P/L. ");
         if scenario.is_baseline {
             s.push_str("This is the current portfolio as imported; recommend structural improvements and tactical moves grounded in what's actually held.");
@@ -515,6 +529,7 @@ fn build_user_prompt(
     holdings: &[ClientHolding],
     open_orders: &[ClientOpenOrder],
     violations: &[ComplianceViolation],
+    equibles: &str,
 ) -> String {
     let mut s = String::new();
     push_header(&mut s, client, account, prices_as_of);
@@ -570,6 +585,7 @@ fn build_user_prompt(
         }
     }
 
+    s.push_str(equibles);
     s.push_str("\n# Task\nProduce the four-movement brief for this client. Use the data above as the source of truth — do not invent positions, P/L, or flags. Where you make recommendations (e.g. 'trim 25–50%', 'add MSFT'), tie them to specific holdings or flags from the data. Keep the satirical orchestral voice but be substantively useful.\n");
     s.push_str("\nRespond with JSON only — no markdown fences, no preamble.");
     s

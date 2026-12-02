@@ -80,6 +80,31 @@ pub async fn get_equibles_usage(state: State<'_, AppState>) -> Result<EquiblesUs
     })
 }
 
+/// Equibles facts about one symbol for the Fundamentals AI analysis prompt.
+#[derive(Debug, serde::Serialize)]
+pub struct EquiblesContext {
+    /// Short interest, insider sentiment, the last earnings call's brief and
+    /// buybacks, one sentence each.
+    pub lines: Vec<String>,
+    /// The oldest fetch behind the lines (RFC 3339 UTC).
+    pub fetched_at: Option<String>,
+}
+
+/// `None` without an Equibles key or when Equibles has nothing for the symbol.
+/// Up to four Equibles requests the first time, none while cached.
+#[tauri::command]
+pub async fn get_equibles_context(
+    state: State<'_, AppState>,
+    symbol: String,
+) -> Result<Option<EquiblesContext>, AppError> {
+    use crate::services::equibles_context::{symbol_facts, Fetch};
+    let Some(equibles) = Equibles::from_state(&state)? else {
+        return Ok(None);
+    };
+    let facts = symbol_facts(&equibles, &symbol, true, Fetch::Network).await;
+    Ok((!facts.lines.is_empty()).then_some(EquiblesContext { lines: facts.lines, fetched_at: facts.fetched_at }))
+}
+
 /// Check if a specific provider has an API key configured
 #[tauri::command]
 pub async fn get_provider_key_status(

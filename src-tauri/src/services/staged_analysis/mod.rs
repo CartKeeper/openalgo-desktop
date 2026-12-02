@@ -342,6 +342,7 @@ mod tests {
             compliance: Vec::new(),
             sector_performance: Vec::new(),
             macro_lines: Vec::new(),
+            equibles_lines: Vec::new(),
             missing: Vec::new(),
             as_of: "Nov 12, 2026 4:05 PM ET".to_string(),
         }

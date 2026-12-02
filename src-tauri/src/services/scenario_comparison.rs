@@ -28,7 +28,7 @@ use crate::providers::types::{
 };
 use crate::providers::yahoo::YahooClient;
 use crate::services::client_brief_service::{
-    generation_times, live_quotes_with_names, price_rows, push_header, push_positions,
+    equibles_section, generation_times, live_quotes_with_names, price_rows, push_header, push_positions,
     symbol_is_stranded, AccountContext, ClientBriefService, PricedRow,
 };
 use crate::services::copilot_service::CopilotService;
@@ -1097,6 +1097,8 @@ impl ScenarioComparisonService {
         s.push_str(&format!("({measures_note})\n"));
         push_metrics(&mut s, &metrics_movement);
         push_health(&mut s, &health_movement);
+        let both: Vec<&PricedRow> = original_rows.iter().chain(recommended_rows.iter()).collect();
+        s.push_str(&equibles_section(state, &both).await);
         s.push_str("\n# Task\nWrite the report's prose: why each change was recommended, why the recommended portfolio is better suited to this account, and short introductions to the metrics and health sections that cite only figures printed there, grounded only in what is above.");
 
         let prose: ComparisonProse =

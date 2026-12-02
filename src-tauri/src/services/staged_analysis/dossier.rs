@@ -23,6 +23,7 @@ use crate::providers::fmp::FmpClient;
 use crate::services::equibles_service::Equibles;
 use crate::services::market_data;
 use crate::services::fmp_first::{self, Valuation};
+use crate::services::equibles_context;
 use crate::providers::fred::FredClient;
 use crate::providers::types::{DailyClose, FredObservation};
 use crate::providers::yahoo::YahooClient;
@@ -112,6 +113,9 @@ pub struct Dossier {
     pub compliance: Vec<String>,
     pub sector_performance: Vec<(String, f64)>,
     pub macro_lines: Vec<String>,
+    /// Equibles short interest and insider sentiment, one line per holding,
+    /// largest first (fetched for the five largest, cached data for the rest).
+    pub equibles_lines: Vec<String>,
     /// Data sources that failed or are not configured, in plain words.
     pub missing: Vec<String>,
     /// When the prices were taken, in Eastern time, 12-hour.
@@ -314,6 +318,7 @@ fn render(d: &Dossier, with_headlines: bool) -> String {
             s.push_str(&format!("- {line}\n"));
         }
     }
+    s.push_str(&equibles_context::section(&d.equibles_lines));
     s
 }
 
@@ -762,10 +767,13 @@ pub async fn build(state: &AppState, scenario_id: i64) -> Result<Dossier> {
         compliance,
         sector_performance,
         macro_lines,
+        equibles_lines: Vec::new(),
         missing,
         as_of: now_et.format("%b %-d, %Y %-I:%M %p ET").to_string(),
     };
     weigh(&mut dossier);
+    let largest_first: Vec<String> = dossier.holdings.iter().filter(|h| h.value.is_some()).map(|h| h.symbol.clone()).collect();
+    dossier.equibles_lines = equibles_context::holdings_lines(equibles.as_ref(), &largest_first).await;
     Ok(dossier)
 }
 
@@ -817,6 +825,7 @@ mod tests {
             ],
             sector_performance: Vec::new(),
             macro_lines: Vec::new(),
+            equibles_lines: Vec::new(),
             missing: Vec::new(),
             as_of: "Nov 12, 2026 4:05 PM ET".to_string(),
         };

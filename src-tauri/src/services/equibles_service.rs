@@ -152,6 +152,20 @@ impl Equibles {
         }
     }
 
+    /// A stored answer still alive, without sending anything: `None` when the
+    /// cache has none (or only a remembered "no data").
+    pub fn peek(&self, path: &str, query: &[(&str, String)]) -> Option<Fetched> {
+        let key = request_key(path, query);
+        let now = self.clock.now();
+        let (body, fetched_at) = self.sqlite.provider_cache_get(PROVIDER, &key, &ts(now)).ok().flatten()?;
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        if value.get(NOT_FOUND_MARKER).is_some() {
+            return None;
+        }
+        self.note(|db| db.provider_usage_record_cache_hit(PROVIDER, &day_of(now)));
+        Some(Fetched { body: value, fetched_at, cached: true })
+    }
+
     /// The UTC date Equibles counts by.
     pub fn today(&self) -> chrono::NaiveDate {
         self.clock.now().date_naive()

@@ -33,7 +33,7 @@ import {
   indicatorsApi,
   type ParamSpec,
 } from '@/api/indicators'
-import { providerCommands } from '@/api/tauri-client'
+import { type EquiblesContext, providerCommands } from '@/api/tauri-client'
 import { IndicatorSelect } from '@/components/fundamentals/IndicatorSelect'
 import { HelpButton } from '@/components/HelpButton'
 import { ActionReviewModal } from '@/components/trading/ActionReviewModal'
@@ -397,7 +397,9 @@ export function AnalysisTab({ symbol }: { symbol: string }) {
 
     setIsLoadingAi(true)
     setAiError(null)
-    const prompt = buildAnalysisPrompt(symbol, signals, trend)
+    // Equibles facts are optional: no key or no data leaves the prompt as it was.
+    const equibles = await providerCommands.getEquiblesContext(symbol).catch(() => null)
+    const prompt = buildAnalysisPrompt(symbol, signals, trend, equibles)
     const promptMsg: ChatMessage = { id: genId(), role: 'user', content: prompt, hidden: true }
     setMessages([promptMsg])
     setChatInput('')
@@ -1326,10 +1328,11 @@ function IndicatorCard({ symbol }: { symbol: string }) {
 // AI Prompt Builder
 // ---------------------------------------------------------------------------
 
-function buildAnalysisPrompt(
+export function buildAnalysisPrompt(
   symbol: string,
   signals: TechnicalSignals,
-  trend: TrendData | null
+  trend: TrendData | null,
+  equibles: EquiblesContext | null = null
 ): string {
   const parts: string[] = []
 
@@ -1354,6 +1357,14 @@ function buildAnalysisPrompt(
     for (const p of trend.projections) {
       parts.push(`- ${p.label} projection: $${p.price.toFixed(2)} (${p.changePct >= 0 ? '+' : ''}${p.changePct.toFixed(1)}%)`)
     }
+  }
+
+  if (equibles && equibles.lines.length > 0) {
+    const fetched = equibles.fetched_at ? `, fetched ${equibles.fetched_at.slice(0, 10)}` : ''
+    parts.push('')
+    parts.push(`Equibles data (short interest, insider activity, last earnings call, buybacks${fetched}):`)
+    for (const line of equibles.lines) parts.push(`- ${line}`)
+    parts.push('Where it bears on the strategy, use the Equibles data and say it comes from Equibles.')
   }
 
   parts.push('')

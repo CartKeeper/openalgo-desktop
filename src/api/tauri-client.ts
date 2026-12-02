@@ -836,6 +836,14 @@ export interface HistorifyCatalogItem {
   last_date?: string
 }
 
+/** Equibles facts about one symbol (`get_equibles_context`). */
+export interface EquiblesContext {
+  /** Short interest, insider sentiment, last earnings call, buybacks: one sentence each. */
+  lines: string[]
+  /** Oldest fetch behind the lines, RFC 3339 UTC. */
+  fetched_at: string | null
+}
+
 export interface HistorifyDownloadJob {
   id: string
   job_type: string
@@ -1105,6 +1113,10 @@ export const providerCommands = {
 
   getYahooHistorical: (symbol: string, interval: string, range: string) =>
     tauriInvoke<[string, number, number, number, number, number][]>('get_yahoo_historical', { symbol, interval, range }),
+
+  // Equibles facts for the Fundamentals AI analysis (null without a key or data)
+  getEquiblesContext: (symbol: string) =>
+    tauriInvoke<EquiblesContext | null>('get_equibles_context', { symbol }),
 
   // FMP (requires API key)
   getCompanyProfile: (symbol: string) =>
