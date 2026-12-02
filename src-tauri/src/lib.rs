@@ -257,6 +257,7 @@ pub fn run() {
             commands::providers::delete_provider_api_key,
             commands::providers::get_configured_providers,
             commands::providers::get_provider_key_status,
+            commands::providers::get_equibles_usage,
             commands::providers::get_generic_mode,
             commands::providers::set_generic_mode,
             commands::providers::get_generic_quote,

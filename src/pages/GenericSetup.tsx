@@ -16,6 +16,53 @@ interface ProviderConfig {
   configured: boolean
 }
 
+/** Today's Equibles usage (`get_equibles_usage`). */
+export interface EquiblesUsage {
+  configured: boolean
+  day: string
+  requests: number
+  remaining: number | null
+  daily_limit: number | null
+  reset_at: string | null
+  exhausted: boolean
+  fallbacks: number
+  cache_hits: number
+}
+
+/** The reset as a 12-hour Eastern time ("7:00 PM ET"); Equibles resets at the next UTC midnight. */
+function formatReset(u: EquiblesUsage): string {
+  const reset = u.reset_at
+    ? new Date(u.reset_at)
+    : new Date(`${u.day}T00:00:00Z`).getTime() + 24 * 60 * 60 * 1000
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(reset)
+  return `${time} ET`
+}
+
+/** One line saying how much of today's Equibles allowance is spent and what covered the rest. */
+export function formatEquiblesUsage(u: EquiblesUsage): string {
+  const reset = formatReset(u)
+  const extras = [
+    u.cache_hits > 0 ? `${u.cache_hits} from cache` : null,
+    u.fallbacks > 0 ? `${u.fallbacks} served by FMP` : null,
+  ].filter(Boolean)
+  const tail = extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
+
+  if (u.exhausted) {
+    const limit = u.daily_limit ?? 100
+    return `Today's ${limit} requests are used up · FMP answers until ${reset}${tail}`
+  }
+  if (u.daily_limit != null && u.remaining != null) {
+    const used = u.daily_limit - u.remaining
+    return `${used} of ${u.daily_limit} used today (${u.requests} by this app) · resets ${reset}${tail}`
+  }
+  return `No requests yet today · resets ${reset}${tail}`
+}
+
 export default function GenericSetup() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -25,6 +72,14 @@ export default function GenericSetup() {
       id: 'anthropic',
       name: 'Anthropic (Claude)',
       description: 'AI Research Copilot — Claude-powered financial research assistant',
+      required: false,
+      configured: false,
+    },
+    {
+      id: 'equibles',
+      name: 'Equibles',
+      description:
+        'SEC fundamentals, 13F holdings, insider & congress trades, short data, earnings-call intel — first source, FMP is its backup (100 req/day free)',
       required: false,
       configured: false,
     },
@@ -47,6 +102,7 @@ export default function GenericSetup() {
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
+  const [equiblesUsage, setEquiblesUsage] = useState<EquiblesUsage | null>(null)
 
   useEffect(() => {
     loadProviderStatus()
@@ -65,6 +121,11 @@ export default function GenericSetup() {
       console.error('Failed to load provider status:', err)
     } finally {
       setIsLoading(false)
+    }
+    try {
+      setEquiblesUsage(await invoke<EquiblesUsage>('get_equibles_usage'))
+    } catch (err) {
+      console.error('Failed to load Equibles usage:', err)
     }
   }
 
@@ -157,6 +218,16 @@ export default function GenericSetup() {
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">{provider.description}</p>
+                  {provider.id === 'equibles' && provider.configured && equiblesUsage && (
+                    <p
+                      className={`text-xs mt-1 tabular-nums ${
+                        equiblesUsage.exhausted ? 'text-amber-500' : 'text-muted-foreground'
+                      }`}
+                      data-testid="equibles-usage"
+                    >
+                      {formatEquiblesUsage(equiblesUsage)}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 ml-4">

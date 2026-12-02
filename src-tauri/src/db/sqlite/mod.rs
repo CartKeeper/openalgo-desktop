@@ -16,6 +16,7 @@ mod analyzer_logs;
 mod latency_logs;
 mod traffic_logs;
 mod provider_keys;
+pub mod provider_cache;
 mod portfolio;
 mod ride;
 mod reports;
@@ -919,6 +920,64 @@ impl SqliteDb {
     pub fn get_configured_provider_names(&self) -> Result<Vec<String>> {
         let conn = self.conn.lock();
         provider_keys::get_configured_providers(&conn)
+    }
+
+    // ========== Provider Cache and Usage (Equibles) ==========
+
+    /// A cached provider answer still alive at `now`: `(body, fetched_at)`
+    pub fn provider_cache_get(&self, provider: &str, request_key: &str, now: &str) -> Result<Option<(String, String)>> {
+        let conn = self.conn.lock();
+        provider_cache::get_cached(&conn, provider, request_key, now)
+    }
+
+    /// Store a provider answer until `expires_at`
+    pub fn provider_cache_put(
+        &self,
+        provider: &str,
+        request_key: &str,
+        body: &str,
+        fetched_at: &str,
+        expires_at: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        provider_cache::put_cached(&conn, provider, request_key, body, fetched_at, expires_at)
+    }
+
+    /// Count one provider request with the allowance it reported
+    pub fn provider_usage_record_request(
+        &self,
+        provider: &str,
+        day: &str,
+        remaining: Option<i64>,
+        daily_limit: Option<i64>,
+        reset_at: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        provider_cache::record_request(&conn, provider, day, remaining, daily_limit, reset_at)
+    }
+
+    /// The provider said the day's requests are used up
+    pub fn provider_usage_mark_exhausted(&self, provider: &str, day: &str, reset_at: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock();
+        provider_cache::mark_exhausted(&conn, provider, day, reset_at)
+    }
+
+    /// The backup provider answered instead
+    pub fn provider_usage_record_fallback(&self, provider: &str, day: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        provider_cache::record_fallback(&conn, provider, day)
+    }
+
+    /// A lookup was answered from the cache
+    pub fn provider_usage_record_cache_hit(&self, provider: &str, day: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        provider_cache::record_cache_hit(&conn, provider, day)
+    }
+
+    /// A provider's counts for a UTC day
+    pub fn provider_usage(&self, provider: &str, day: &str) -> Result<provider_cache::ProviderUsage> {
+        let conn = self.conn.lock();
+        provider_cache::get_usage(&conn, provider, day)
     }
 
     // ========== Manual Portfolio Methods ==========

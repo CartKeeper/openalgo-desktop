@@ -85,6 +85,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     // [wp-anchor] WP8 migrations
     run_migration_fn(conn, "100_flow_core", crate::flow::store::migrate)?;
     //
+    // Equibles (2026-12-01): cached provider answers and per-day request counts
+    run_migration(conn, "063_provider_cache_and_usage", CREATE_PROVIDER_CACHE_AND_USAGE)?;
 
     tracing::info!("Database migrations completed");
     Ok(())
@@ -1001,6 +1003,32 @@ CREATE TABLE IF NOT EXISTS client_allocation_targets (
     UNIQUE (client_id, scope, key)
 );
 CREATE INDEX IF NOT EXISTS idx_allocation_targets_client ON client_allocation_targets(client_id);
+"#;
+//
+/// Equibles: cached provider answers (kept until `expires_at`, an RFC 3339 UTC
+/// time) and, per provider and UTC day, how many requests were sent, what the
+/// provider said was left, and how many lookups the backup provider served.
+const CREATE_PROVIDER_CACHE_AND_USAGE: &str = r#"
+CREATE TABLE IF NOT EXISTS provider_cache (
+    provider TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    body TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (provider, request_key)
+);
+CREATE TABLE IF NOT EXISTS provider_usage (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    remaining INTEGER,
+    daily_limit INTEGER,
+    reset_at TEXT,
+    exhausted INTEGER NOT NULL DEFAULT 0,
+    fallbacks INTEGER NOT NULL DEFAULT 0,
+    cache_hits INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, day)
+);
 "#;
 //
 // [wp-anchor] WP8 sql

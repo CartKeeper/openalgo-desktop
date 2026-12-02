@@ -36,6 +36,47 @@ pub async fn get_configured_providers(
     state.sqlite.get_configured_provider_names()
 }
 
+/// Today's Equibles usage for the Data Providers page
+#[derive(Debug, serde::Serialize)]
+pub struct EquiblesUsage {
+    /// An Equibles key is saved.
+    pub configured: bool,
+    /// The UTC day Equibles counts by (`YYYY-MM-DD`).
+    pub day: String,
+    /// Requests the app sent today that Equibles counted.
+    pub requests: i64,
+    /// What Equibles last said was left today (it counts requests made
+    /// elsewhere with the same account too, such as its MCP server).
+    pub remaining: Option<i64>,
+    pub daily_limit: Option<i64>,
+    /// When the count resets (RFC 3339 UTC).
+    pub reset_at: Option<String>,
+    /// Equibles said today's requests are used up; FMP answers until the reset.
+    pub exhausted: bool,
+    /// Lookups FMP answered because Equibles could not.
+    pub fallbacks: i64,
+    /// Lookups answered from the app's cache at no cost.
+    pub cache_hits: i64,
+}
+
+#[tauri::command]
+pub async fn get_equibles_usage(state: State<'_, AppState>) -> Result<EquiblesUsage, AppError> {
+    use crate::services::equibles_service::{usage_today, PROVIDER};
+    let configured = state.sqlite.get_provider_key(PROVIDER, &state.security)?.is_some();
+    let u = usage_today(&state.sqlite, state.clock.as_ref())?;
+    Ok(EquiblesUsage {
+        configured,
+        day: u.day,
+        requests: u.requests,
+        remaining: u.remaining,
+        daily_limit: u.daily_limit,
+        reset_at: u.reset_at,
+        exhausted: u.exhausted,
+        fallbacks: u.fallbacks,
+        cache_hits: u.cache_hits,
+    })
+}
+
 /// Check if a specific provider has an API key configured
 #[tauri::command]
 pub async fn get_provider_key_status(

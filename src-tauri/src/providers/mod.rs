@@ -8,8 +8,11 @@
 //! - `FmpClient` - Financial Modeling Prep (fundamentals, news, screener, analyst)
 //! - `YahooClient` - Yahoo Finance (prices, quotes, options chains, global symbols)
 //! - `FredClient` - Federal Reserve Economic Data (economic indicators, interest rates)
+//! - `EquiblesClient` - Equibles (SEC data, 13F, insider/congress trades, short data,
+//!   earnings-call intelligence); the primary source, with FMP as its backup
 
 pub mod types;
+pub mod equibles;
 pub mod fmp;
 pub mod yahoo;
 pub mod fred;
