@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { OrderRecommendation } from '@/types/actionQueue'
 import {
   attachedStopError,
+  attachedTargetError,
   cashLeftSentence,
   describeOrder,
   effectiveOrderLength,
   sendsAttachedStop,
+  sendsAttachedTarget,
   stopLine,
+  targetLine,
 } from './orderExplain'
 
 const nvdaBuy: OrderRecommendation = {
@@ -162,5 +165,61 @@ describe('cashLeftSentence', () => {
 
   it('says nothing when nothing is bought', () => {
     expect(cashLeftSentence(1000, 0, 400, 0)).toBeNull()
+  })
+})
+
+describe('attached sell', () => {
+  const ladder: OrderRecommendation = { ...nvdaBuy, quantity: 2, takeProfit: 180, stopLoss: 145 }
+
+  it('only rides on an ungrouped limit or market buy, and only reaches the broker when live', () => {
+    expect(sendsAttachedTarget(ladder, 'sent')).toBe(true)
+    expect(sendsAttachedTarget(ladder, 'paper')).toBe(false)
+    expect(sendsAttachedTarget({ ...ladder, group: 'rotation-1' }, 'sent')).toBe(false)
+    expect(sendsAttachedTarget({ ...ladder, side: 'SELL' }, 'sent')).toBe(false)
+  })
+
+  it('makes the order last until cancelled, even without a stop', () => {
+    const sellOnly = { ...ladder, stopLoss: undefined }
+    expect(effectiveOrderLength(sellOnly, 'sent')).toBe('GTC')
+    expect(effectiveOrderLength(sellOnly, 'paper')).toBe('DAY')
+  })
+
+  it('needs a price above the buy price and above the stop', () => {
+    expect(attachedTargetError(ladder)).toBeNull()
+    expect(attachedTargetError({ ...ladder, takeProfit: 0 })).toBe('Enter a sell price above $0.')
+    expect(attachedTargetError({ ...ladder, takeProfit: 150.5 })).toBe(
+      'The sell price must be above the $150.50 buy price.'
+    )
+    // A market buy has no price to compare with, but the stop still counts.
+    expect(attachedTargetError({ ...ladder, orderType: 'MARKET', price: 0, takeProfit: 140 })).toBe(
+      'The sell price must be above the $145.00 stop.'
+    )
+  })
+
+  it('says what the sell does, what it makes, and that it cancels the stop', () => {
+    expect(targetLine(ladder, 'sent')).toBe(
+      "Sell: if NVDA rises to $180.00 after the buy fills, all 2 shares sell for no less than $180.00 each. That's about $59 more than you pay. Whichever comes first, this sell or the stop, cancels the other."
+    )
+  })
+
+  it('without a stop, says the order lasts until cancelled', () => {
+    expect(targetLine({ ...ladder, stopLoss: undefined }, 'sent')).toMatch(
+      /With a sell attached, the order lasts until you cancel it\. Alpaca cancels orders left open 90 days\.$/
+    )
+  })
+
+  it('offers no line for a buy without a sell unless one could be sent', () => {
+    const plain = { ...nvdaBuy }
+    expect(targetLine(plain, 'sent')).toBe('No automatic sell: you decide when to take the profit.')
+    expect(targetLine(plain, 'paper')).toBeNull()
+    expect(targetLine(plain, 'unsupported')).toBeNull()
+    expect(targetLine({ ...nvdaBuy, side: 'SELL' }, 'sent')).toBeNull()
+  })
+
+  it('in paper mode and on other brokers, says the sell is not sent', () => {
+    expect(targetLine(ladder, 'paper')).toBe("Sell at $180.00 isn't simulated in paper mode: only the buy is placed.")
+    expect(targetLine(ladder, 'unsupported')).toBe(
+      "Sell at $180.00 isn't sent: attaching a sell to a buy works with Alpaca only. Set it after the buy fills."
+    )
   })
 })

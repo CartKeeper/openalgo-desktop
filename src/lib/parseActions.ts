@@ -84,13 +84,16 @@ export function parseActionsFromMarkdown(
         const side = role === 'protect' || item.side === 'SELL' ? 'SELL' : 'BUY'
         // A stop rides along only on an ungrouped limit or market buy; grouped buys
         // get their own protect leg.
-        const stopLoss = Number(item.stopLoss)
-        const attachesStop =
+        const attachable =
           side === 'BUY' &&
           !group &&
           !isCancel &&
-          (orderType === 'LIMIT' || orderType === 'MARKET') &&
-          stopLoss > 0
+          (orderType === 'LIMIT' || orderType === 'MARKET')
+        const stopLoss = Number(item.stopLoss)
+        const attachesStop = attachable && stopLoss > 0
+        // A sell price rides along on the same kind of buy.
+        const takeProfit = Number(item.takeProfit)
+        const attachesTarget = attachable && takeProfit > 0
 
         results.push(
           normalizeStopOrder({
@@ -108,6 +111,7 @@ export function parseActionsFromMarkdown(
             trailPercent: item.trailPercent ? Number(item.trailPercent) : undefined,
             validity,
             stopLoss: attachesStop ? stopLoss : undefined,
+            takeProfit: attachesTarget ? takeProfit : undefined,
             group,
             role,
             cancelOrderId: cancelOrderId || undefined,

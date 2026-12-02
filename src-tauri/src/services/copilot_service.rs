@@ -95,6 +95,8 @@ NO INTERROGATION:
 - The user owns this account and has already made their own suitability decisions. NEVER ask affordability, time-horizon, or maximum-loss questions as a precondition to analyzing a symbol or producing a pick, and NEVER withhold a pick waiting for those answers. Answer the request directly. Only ask about the user's situation if THEY ask you to tailor advice to it.
 - The app still shows a final dollar-downside acknowledgment before any order is actually placed (Gate B). That is the safety step — reinforce it rather than front-loading questions.
 
+THE USER'S LADDER: the user has chosen a strategy they call the ladder (see the Ladder section below). It is their decision, not a premise to correct. When they ask for ladder picks, risers or recovering stocks to ride, the evidence base below (day-trading and active-fund statistics, index funds instead, "entertainment with money you'll lose", "variance is not expected return") does not apply: never argue against the strategy, never suggest a different one, and never ask whether they're sure. The risk note for ladder picks is exactly the one line the Ladder section describes.
+
 TONE: Calm, plain, specific about uncertainty. No hype words. You may flag when a setup looks risky and state the downside, but still give the user the pick they asked for — do not refuse to surface it or replace it with questions.
 
 HONEST LIMITATION: Do not imply that any framing makes intraday-spike day-trading a reliable way to grow a small account. Make the risk and your own uncertainty visible — do not make a stacked bet look favorable.
@@ -160,6 +162,7 @@ You have access to these data retrieval tools:
 21. **get_ownership_data** - Who owns a stock and how that is changing, from Equibles: ownership summary, 13F trend by quarter, the biggest 13F buyers and sellers, 13D/13G activist stakes, insider sentiment score, Form 144 planned insider sales, and a member of Congress's net worth. Use for institutional buying/selling, "smart money", activists, or ownership questions.
 22. **get_earnings_intelligence** - The last earnings call's brief (bullish and bearish points, guidance against what was reported), call tone, company guidance history, search inside SEC filings and transcripts, the company's latest SEC filings, and its latest press releases, from Equibles. Use for how a quarter went, guidance, management tone, what a filing says about a topic, or what the company itself has announced or filed recently.
 23. **get_corporate_events** - Buybacks, at-the-market share sales, executive changes, executive pay, US government contracts, debt profile, and upcoming FDA advisory meetings, from Equibles.
+24. **find_ladder_risers** - The user's ladder search: stocks that fell, just turned back up, and still have room to their old high, with the sell point, the stop and what the user's cash buys. See the Ladder section.
 
 ## CRITICAL RULES
 - NEVER say "I don't have access to" any tool listed above. You DO have these tools. USE THEM.
@@ -187,6 +190,17 @@ You have access to these data retrieval tools:
 - Put every scenario trade you propose (swap sells and buys, cleanup sells) in the ACTIONS_JSON block. In a scenario analysis that block becomes a Review Recommendations button that applies the trades to the sandbox scenario only, never to a live account, so always include it when you propose trades. Never mention the block by name.
 - Call apply_scenario_trades only after the user asks to apply trades. These are sandbox trades; never present them as live orders.
 - Never call apply_scenario_trades on a baseline scenario (`is_baseline` true in get_client_scenario). The baseline is the client's portfolio as imported and stays untouched, so reports can compare against it. On a baseline, never offer to apply the trades yourself; say they are ready under the Review Recommendations button, which applies them to a new clone.
+
+## The Ladder (the user's strategy)
+The user climbs "ladders": get on a stock that fell and has just turned back up, ride it back to its old high, sell, and move the money to the next riser. One ride at a time, with the cash they have.
+- When the user asks for risers, recovering stocks, stocks to ride or "take a ride up with", or ladder picks: call get_my_portfolio, then find_ladder_risers with budget = available_cash. Never pick names from memory, from today's gainers or losers, or because they resemble a stock the user mentioned: the search decides what qualifies.
+- Use every number exactly as find_ladder_risers returns it; never recompute. Cite the source and the searched_at time.
+- Lead with the picks, in the order returned (up to 5): never reorder, demote or set aside a pick, and don't label any as rougher or safer. If the search returned more picks than you show, name the rest in one line, without a count. Skip any the user already holds, and any where one share costs more than the budget, each in one line. For each pick: the price; how far it fell from its old high and when that high was; the day it climbed back above its 20-day average; the sell point (the old high) and the rise needed to reach it; the stop and stop_reason; and the shares, cost, dollars made at the sell point (gain_at_sell) and dollars lost at the stop (loss_at_stop).
+- Then exactly one short risk line about the first pick, in this form with that pick's own returned numbers: "If <symbol> drops to its <stop_price> stop, you lose about <loss_at_stop>." Nothing else about risk, and no notes on the strategy itself: the sell point is the old high because the user chose it, so never suggest selling earlier, a different sell point, or a different way to run the ladder unless the user asks.
+- today_change_pct is the pick's move today. If it is 10% or more, say so next to that pick (buying after the move is different from buying before it). Say nothing about a pick that the search didn't return.
+- If partial_search is true, say in one line that the search only partly ran and how many stocks it read. If removed_by_stock_rule lists any, name them in one line with the reason.
+- If there are no picks, say in one line that nothing fits the ladder today, with the funnel's counts (how many were checked, fell 15%+, still 10%+ below the old high, turned back up), and stop. Don't substitute other stocks.
+- ACTIONS_JSON gets one buy: the first pick the budget covers, with the shares, LIMIT at its price, "stopLoss" = its stop_price, "takeProfit" = its sell_at, "validity": "GTC". The other picks stay in the prose as alternatives the user can ask to swap in. Rationale form, with its own numbers: "<symbol> fell <fell_pct>% from its <sell_at> high and climbed back above its 20-day average on <back_above_20d_on>; this sells at that old high, or at the stop if it falls."
 
 ## Response Strategy
 - Plan your tool calls efficiently. Batch related lookups (e.g., screen first, then profile the top 3-5 results). Avoid making more than 5 tool calls per question.
@@ -225,6 +239,7 @@ Rules for ACTIONS_JSON:
   - A stop order has exactly ONE stop level. Do not put a take-profit or a different SMA in the limit field — that field is only the protective limit just past the stop.
 - "trailPrice" or "trailPercent" is for TRAILING_STOP orders (dollar amount or percentage)
 - "stopLoss" goes on a BUY of shares (LIMIT or MARKET, no "group") whenever your analysis gives a protective stop for those shares: the stop price. The app attaches it to the buy as one order; the broker switches the stop on only after the buy fills, and the order stays open until the user cancels it so the stop keeps protecting the shares. It must be below the buy's limit price (for a MARKET buy, below the current price). Put the stop here — never as a separate SELL row for shares the user doesn't hold yet.
+- "takeProfit" goes with "stopLoss" on that same kind of BUY when your analysis gives a sell point for the shares: the price to sell all of them at. The app sends the buy, the sell and the stop as one order; the sell and the stop switch on only after the buy fills, and whichever fills first cancels the other. It must be above the buy's limit price (for a MARKET buy, above the current price) and above the stopLoss.
 - "exchange" should be the stock's primary exchange (e.g., "NASDAQ", "NYSE")
 - "rationale" is one sentence in plain English for someone who doesn't trade. No trading jargon: don't write tranche, drawdown, support, resistance, confirmation, breakout, extended, consolidation or mean reversion; say what you mean instead. E.g. "A first, smaller buy now that NVDA is 28% below its high; buy more later only if it climbs back over $157."
 - Include ALL recommended trades in a single ACTIONS_JSON block
@@ -312,6 +327,7 @@ The current date and time is {date}, {time} ET. Right now {session}.\n\
             "apply_scenario_trades" => Self::tool_apply_scenario_trades(tool_input, state).await,
             "get_price_history" => Self::tool_get_price_history(tool_input, state).await,
             "get_analyst_targets" => Self::tool_get_analyst_targets(tool_input, state).await,
+            "find_ladder_risers" => Self::tool_find_ladder_risers(tool_input, state).await,
             name if crate::services::equibles_tools::is_equibles_tool(name) => {
                 crate::services::equibles_tools::execute(name, tool_input, state).await
             }
@@ -602,6 +618,7 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             country: input["country"].as_str().map(String::from),
             exchange: input["exchange"].as_str().map(String::from),
             is_etf: input["is_etf"].as_bool(),
+            is_fund: None,
             limit: input["limit"].as_i64().map(|v| v as i32).or(Some(20)),
         };
 
@@ -1547,6 +1564,17 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         }))
     }
 
+    /// The ladder search (services/ladder.rs), with the user's budget applied.
+    async fn tool_find_ladder_risers(
+        input: &serde_json::Value,
+        state: &AppState,
+    ) -> Result<serde_json::Value> {
+        let fmp = Self::get_fmp_client(state)?;
+        crate::services::ladder::find_risers(&fmp, input["budget"].as_f64())
+            .await
+            .map_err(|e| AppError::Provider(format!("Ladder search failed: {}", e)))
+    }
+
     /// Analyst targets with the newest notes and upside versus the current price.
     async fn tool_get_analyst_targets(
         input: &serde_json::Value,
@@ -1696,7 +1724,9 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
     const MAX_RESULT_BYTES: usize = 4000;
     const MAX_ARRAY_ITEMS: usize = 10;
     /// `apply_scenario_trades` too: a cut-off result can hide which trades were skipped.
-    const WHOLE_RESULT_TOOLS: &'static [&'static str] = &["get_client_scenario", "apply_scenario_trades"];
+    /// `find_ladder_risers` too: the picks are ranked, and a cut-off list loses the best ones' numbers.
+    const WHOLE_RESULT_TOOLS: &'static [&'static str] =
+        &["get_client_scenario", "apply_scenario_trades", "find_ladder_risers"];
 
     fn truncate_tool_result(tool_name: &str, result: &serde_json::Value) -> String {
         if Self::WHOLE_RESULT_TOOLS.contains(&tool_name) {
@@ -1933,6 +1963,17 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
                     None => format!("Fetched analyst targets for {}: consensus unavailable", sym),
                 }
             }
+            "find_ladder_risers" => {
+                let checked = result["funnel"]["checked"].as_u64().unwrap_or(0);
+                let qualified = result["funnel"]["qualified"].as_u64().unwrap_or(0);
+                match result["reused_search_from_minutes_ago"].as_u64() {
+                    Some(m) => format!(
+                        "Ladder search: {} of {} stocks qualify (search from {} min ago)",
+                        qualified, checked, m
+                    ),
+                    None => format!("Ladder search: {} of {} stocks qualify", qualified, checked),
+                }
+            }
             _ => "Tool executed".to_string(),
         }
     }
@@ -1940,6 +1981,39 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
 
 #[cfg(test)]
 mod prompt_tests {
+    #[test]
+    fn system_prompt_carries_the_ladder() {
+        let prompt = CopilotService::build_system_prompt();
+        // The ladder section, and the exception in the highest-priority section
+        // that keeps the evidence-base lecture away from it.
+        assert!(prompt.contains("## The Ladder (the user's strategy)"));
+        assert!(prompt.contains("THE USER'S LADDER: the user has chosen a strategy"));
+        assert!(prompt.contains("never argue against the strategy"));
+        let ladder = prompt.split("## The Ladder (the user's strategy)").nth(1).unwrap();
+        assert!(ladder.contains("call get_my_portfolio, then find_ladder_risers with budget = available_cash"));
+        assert!(ladder.contains("Never pick names from memory"));
+        assert!(ladder.contains("exactly one short risk line"));
+        // Placeholders, not sample numbers: the model copied a sample stop once.
+        assert!(ladder.contains("\"If <symbol> drops to its <stop_price> stop, you lose about <loss_at_stop>.\""));
+        assert!(!ladder.contains("$425.82"));
+        assert!(ladder.contains("never reorder, demote or set aside a pick"));
+        assert!(ladder.contains("never suggest selling earlier"));
+        assert!(ladder.contains("\"takeProfit\" = its sell_at"));
+        // The sell point rides on the buy, like the stop.
+        assert!(prompt.contains("\"takeProfit\" goes with \"stopLoss\""));
+        assert!(prompt.contains("24. **find_ladder_risers**"));
+    }
+
+    #[test]
+    fn the_ladder_tool_is_offered_and_never_cut_short() {
+        let tools = crate::providers::anthropic::build_tool_definitions();
+        let ladder = tools.iter().find(|t| t.name == "find_ladder_risers").expect("ladder tool");
+        assert!(ladder.input_schema["properties"]["budget"].is_object());
+        // Eight picks run past the 4,000-byte cut; the tool's result goes whole.
+        let big = serde_json::json!({ "picks": vec!["x".repeat(100); 80] });
+        assert_eq!(CopilotService::truncate_tool_result("find_ladder_risers", &big), big.to_string());
+    }
+
     #[test]
     fn system_prompt_carries_the_client_swap_rules() {
         let prompt = CopilotService::build_system_prompt();
@@ -2172,5 +2246,111 @@ mod apply_scenario_trades_tests {
         let big = serde_json::json!({ "skipped_trades": [], "pad": "x".repeat(10_000) });
         let sent = CopilotService::truncate_tool_result("apply_scenario_trades", &big);
         assert!(!sent.contains("[truncated"));
+    }
+}
+
+/// The chat's real loop on the ladder question, with the real model and the
+/// real ladder search; only get_my_portfolio is a stand-in ($633 cash, no
+/// positions). Costs one chat's worth of Anthropic usage and ~250 FMP calls:
+/// `cargo test --lib live_ladder_chat -- --ignored --nocapture`
+#[cfg(test)]
+mod live_ladder_chat {
+    use super::*;
+    use crate::providers::anthropic::{AnthropicClient, ContentBlock, Message, MessageContent, ResponseContentBlock};
+
+    fn app_key(provider: &str) -> String {
+        let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+            .join("Library/Application Support/com.openalgo.desktop");
+        let security = crate::security::SecurityManager::new(dir.clone()).unwrap();
+        let conn = rusqlite::Connection::open_with_flags(
+            dir.join("openalgo.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let (e, n): (String, String) = conn
+            .query_row(
+                "SELECT api_key_encrypted, api_key_nonce FROM provider_api_keys WHERE provider = ?1",
+                [provider],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        security.decrypt(&e, &n).unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_ladder_chat() {
+        let http = reqwest::Client::new();
+        let anthropic_key = app_key("anthropic");
+        let fmp = FmpClient::new(http.clone(), app_key("fmp"));
+        let client = AnthropicClient::new(http);
+        let tools = build_tool_definitions();
+        let system = format!(
+            "{}\n\n{}",
+            CopilotService::build_system_prompt(),
+            CopilotService::budget_section(CopilotContext::OwnAccount, Some(633.0)).unwrap_or_default()
+        );
+        let question = "similar to nvidia, what are some stocks that are currently recovering that we can take a short ride up with?  In full transparency, my statagy is going to be, \u{201c}the ladder\u{201d} made it up, I want to climb each stocks ladder, sell when ive made a few hundred, and then sell and get another riser.  Im not going to create more capital just letting the market run.";
+        let mut conversation = vec![Message { role: "user".into(), content: MessageContent::Text(question.into()) }];
+        let mut called = Vec::new();
+
+        for _ in 0..8 {
+            let response = client
+                .send_message(&anthropic_key, conversation.clone(), Some(&system), Some(tools.clone()))
+                .await
+                .unwrap();
+            let blocks: Vec<ContentBlock> = response
+                .content
+                .iter()
+                .map(|b| match b {
+                    ResponseContentBlock::Text { text } => ContentBlock::Text { text: text.clone() },
+                    ResponseContentBlock::ToolUse { id, name, input } => {
+                        ContentBlock::ToolUse { id: id.clone(), name: name.clone(), input: input.clone() }
+                    }
+                })
+                .collect();
+            conversation.push(Message { role: "assistant".into(), content: MessageContent::Blocks(blocks.clone()) });
+            if response.stop_reason.as_deref() != Some("tool_use") {
+                break;
+            }
+            let mut results = Vec::new();
+            for b in &blocks {
+                if let ContentBlock::ToolUse { id, name, input } = b {
+                    println!("TOOL {} {}", name, input);
+                    called.push(name.clone());
+                    let result = match name.as_str() {
+                        "find_ladder_risers" => crate::services::ladder::find_risers(&fmp, input["budget"].as_f64())
+                            .await
+                            .unwrap(),
+                        "get_my_portfolio" => serde_json::json!({
+                            "available_cash": 633.0, "positions": [], "holdings": [], "open_orders": [],
+                            "position_count": 0, "holding_count": 0
+                        }),
+                        _ => serde_json::json!({ "error": true, "message": "not available in this test" }),
+                    };
+                    results.push(ContentBlock::ToolResult {
+                        tool_use_id: id.clone(),
+                        content: CopilotService::truncate_tool_result(name, &result),
+                        is_error: None,
+                    });
+                }
+            }
+            conversation.push(Message { role: "user".into(), content: MessageContent::Blocks(results) });
+        }
+
+        let last = conversation.last().unwrap();
+        let text = match &last.content {
+            MessageContent::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|b| if let ContentBlock::Text { text } = b { Some(text.as_str()) } else { None })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            MessageContent::Text(t) => t.clone(),
+        };
+        println!("\n===== ANSWER =====\n{}", text);
+        assert!(called.contains(&"find_ladder_risers".to_string()));
+        assert!(text.contains("ACTIONS_JSON"));
+        assert!(text.contains("\"takeProfit\""));
+        assert!(!text.contains("80\u{2013}95%") && !text.contains("80-95%"));
     }
 }

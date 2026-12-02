@@ -164,6 +164,46 @@ describe('parseActionsFromMarkdown attached stop', () => {
   })
 })
 
+describe('parseActionsFromMarkdown attached sell', () => {
+  const ladder = {
+    symbol: 'CMI',
+    exchange: 'NYSE',
+    side: 'BUY',
+    quantity: 1,
+    orderType: 'LIMIT',
+    price: 455.91,
+    stopLoss: 425.82,
+    takeProfit: 727.59,
+    validity: 'GTC',
+    rationale: 'CMI fell 44% and turned back up.',
+  }
+
+  it('keeps the sell price next to the stop on an ungrouped limit or market buy', () => {
+    const [limit, market] = parseActionsFromMarkdown(
+      block([ladder, { ...ladder, symbol: 'CAT', orderType: 'MARKET', price: 0, takeProfit: '1064.9' }]),
+      'copilot'
+    )
+    expect(limit.takeProfit).toBe(727.59)
+    expect(limit.stopLoss).toBe(425.82)
+    expect(limit.validity).toBe('GTC')
+    expect(market.takeProfit).toBe(1064.9)
+  })
+
+  it('drops the sell price on sells, grouped buys, stop-entry buys and non-positive prices', () => {
+    const recs = parseActionsFromMarkdown(
+      block([
+        { ...ladder, symbol: 'A', side: 'SELL' },
+        { ...ladder, symbol: 'B', group: 'rotation-1', role: 'buy' },
+        { ...ladder, symbol: 'C', orderType: 'SL-M', triggerPrice: 160 },
+        { ...ladder, symbol: 'D', takeProfit: 0 },
+        { ...ladder, symbol: 'E', takeProfit: 'later' },
+      ]),
+      'copilot'
+    )
+    expect(recs.map((r) => r.takeProfit)).toEqual([undefined, undefined, undefined, undefined, undefined])
+  })
+})
+
 describe('latestAnswerActions', () => {
   const trade = (symbol: string) => ({
     symbol,

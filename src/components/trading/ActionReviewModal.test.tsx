@@ -992,3 +992,167 @@ describe('ActionReviewModal stock rule notice', () => {
     expect(screen.getByText(/F \(\$11\.79 a share, 200-day average \$13\.15\)/)).toBeInTheDocument()
   })
 })
+
+describe('ActionReviewModal attached sell (ladder buys)', () => {
+  // A ladder pick: buy at today's price, sell at the old high, stop below.
+  const cmiBuy: OrderRecommendation = {
+    id: 'c1',
+    symbol: 'CMI',
+    exchange: 'NYSE',
+    side: 'BUY',
+    quantity: 1,
+    orderType: 'LIMIT',
+    product: 'CNC',
+    price: 455.91,
+    stopLoss: 425.82,
+    takeProfit: 727.59,
+    validity: 'GTC',
+    rationale: 'CMI fell 44% from $727.59 and climbed back above its 20-day average on Dec 1.',
+    source: 'copilot',
+  }
+
+  const plainCmi = {
+    symbol: 'CMI',
+    exchange: 'NYSE',
+    action: 'BUY',
+    product: 'CNC',
+    pricetype: 'LIMIT',
+    price: 455.91,
+    quantity: 1,
+    amo: false,
+  }
+
+  beforeEach(() => {
+    useAuthStore.setState({
+      user: { username: 'u', broker: 'alpaca', brokerId: 'alpaca', isLoggedIn: true, loginTime: null },
+    })
+    mocks.getFunds.mockResolvedValue({ available_cash: 633 })
+    mocks.tradingPlaceBasketOrder.mockResolvedValue({
+      status: 'success',
+      data: [{ symbol: 'CMI', exchange: 'NYSE', orderId: 'o-1', success: true, message: 'ok' }],
+    })
+    seed([cmiBuy])
+  })
+
+  afterEach(() => {
+    useAuthStore.setState({ user: null })
+  })
+
+  it('explains the sell and the stop, and sends all three as one bracket order', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(screen.getByTestId('target-line')).toHaveTextContent(
+      "Sell: if CMI rises to $727.59 after the buy fills, the share sells for no less than $727.59 each. That's about $272 more than you pay. Whichever comes first, this sell or the stop, cancels the other."
+    )
+    expect(screen.getByTestId('stop-line')).toHaveTextContent('Stop: if CMI falls to $425.82 after the buy fills')
+    expect(screen.getByRole('spinbutton', { name: 'CMI sell price' })).toHaveValue(727.59)
+    expect(screen.getByText('Limit · Until I cancel')).toBeInTheDocument()
+
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [
+        {
+          ...plainCmi,
+          validity: 'GTC',
+          order_class: 'bracket',
+          take_profit_price: 727.59,
+          stop_loss_price: 425.82,
+        },
+      ],
+      false
+    )
+  })
+
+  it('removing the sell sends the buy with just its stop', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    await user.click(screen.getByRole('button', { name: 'Remove sell' }))
+    expect(screen.getByTestId('target-line')).toHaveTextContent(
+      'No automatic sell: you decide when to take the profit.'
+    )
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [{ ...plainCmi, validity: 'GTC', order_class: 'oto', stop_loss_price: 425.82 }],
+      false
+    )
+  })
+
+  it('removing the stop sends the buy with just its sell, still until cancelled', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    await user.click(screen.getByRole('button', { name: 'Remove stop' }))
+    expect(screen.getByTestId('target-line')).toHaveTextContent(
+      'With a sell attached, the order lasts until you cancel it. Alpaca cancels orders left open 90 days.'
+    )
+    expect(screen.getByText('Limit · Until I cancel')).toBeInTheDocument()
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders).toEqual([
+      { ...plainCmi, validity: 'GTC', order_class: 'oto', take_profit_price: 727.59 },
+    ])
+    expect(orders[0]).not.toHaveProperty('stop_loss_price')
+  })
+
+  it('blocks Place while the sell is not above the buy price', async () => {
+    const user = userEvent.setup()
+    seed([{ ...cmiBuy, takeProfit: 450 }])
+    render(<ActionReviewModal />)
+
+    expect(screen.getByText('The sell price must be above the $455.91 buy price.')).toBeInTheDocument()
+    await acknowledge(user)
+    expect(placeButton()).toBeDisabled()
+  })
+
+  it('adds a sell to a buy that has none, waits for its price, then sends a bracket', async () => {
+    const { takeProfit: _none, ...noSell } = cmiBuy
+    seed([noSell])
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    await user.click(screen.getByRole('button', { name: 'Add sell' }))
+    const sellInput = screen.getByRole('spinbutton', { name: 'CMI sell price' })
+    expect(sellInput).toHaveValue(null)
+    expect(sellInput).toHaveFocus()
+    expect(screen.getByText('Enter a sell price above $0.')).toBeInTheDocument()
+    await acknowledge(user)
+    expect(placeButton()).toBeDisabled()
+
+    await user.type(sellInput, '700')
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [
+        {
+          ...plainCmi,
+          validity: 'GTC',
+          order_class: 'bracket',
+          take_profit_price: 700,
+          stop_loss_price: 425.82,
+        },
+      ],
+      false
+    )
+  })
+
+  it('in paper mode says the sell is not simulated and places only the buy', async () => {
+    mocks.getAnalyzeMode.mockResolvedValue({ analyze_mode: true })
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(await screen.findByText("Sell at $727.59 isn't simulated in paper mode: only the buy is placed.")).toBeInTheDocument()
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders[0]).not.toHaveProperty('order_class')
+    expect(orders[0]).not.toHaveProperty('take_profit_price')
+  })
+})
