@@ -300,7 +300,7 @@ Underperformers in the portfolio. For each: what is going wrong and the counterm
 The 1-2 most important positions (biggest movers or highest risk): fundamentals snapshot, recent news impact, insider sentiment if available, and your stance (bullish / bearish / neutral) with reasoning.
 
 ## New Stock Corner
-3-5 stocks NOT held, ranked by consensus upside, highest first. Mix sectors, market caps and styles; fresh ideas the user probably is not tracking. For each pick:
+3-5 stocks NOT held, ranked by consensus upside, highest first. Every pick passes the user's stock rule (no micro caps; nothing at $50 or below unless its 200-day average is $100 or more). Mix sectors, market caps and styles; fresh ideas the user probably is not tracking. For each pick:
 - **Ticker & Name** with current price
 - **Analyst view**: consensus target, upside %, analyst count and as-of date
 - **30-day move**

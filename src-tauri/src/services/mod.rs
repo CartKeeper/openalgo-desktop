@@ -93,3 +93,4 @@ pub mod equibles_tools;
 pub mod market_data;
 pub mod fmp_first;
 pub mod equibles_context;
+pub mod stock_rule;

@@ -837,6 +837,14 @@ export interface HistorifyCatalogItem {
 }
 
 /** Equibles facts about one symbol (`get_equibles_context`). */
+/** One symbol checked against the stock rule (src-tauri services/stock_rule.rs). */
+export interface StockRuleVerdict {
+  symbol: string
+  allowed: boolean
+  /** Why it isn't allowed, e.g. "$18.40 a share, 200-day average $22.10". */
+  reason: string | null
+}
+
 export interface EquiblesContext {
   /** Short interest, insider sentiment, last earnings call, buybacks: one sentence each. */
   lines: string[]
@@ -1117,6 +1125,10 @@ export const providerCommands = {
   // Equibles facts for the Fundamentals AI analysis (null without a key or data)
   getEquiblesContext: (symbol: string) =>
     tauriInvoke<EquiblesContext | null>('get_equibles_context', { symbol }),
+
+  // The stock rule for AI-suggested buys: one verdict per symbol
+  checkStockRule: (symbols: string[]) =>
+    tauriInvoke<StockRuleVerdict[]>('check_stock_rule', { symbols }),
 
   // FMP (requires API key)
   getCompanyProfile: (symbol: string) =>

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { rideCommands } from '@/api/tauri-client'
 import { reconcileRecommendationsWithAccount } from '@/lib/affordability'
+import { applyStockRule, joinNotices } from '@/lib/stockRule'
 import type { BasketOrderResult, OrderRecommendation, StrategyRole } from '@/types/actionQueue'
 
 const sameGroup = (a: OrderRecommendation, b: OrderRecommendation): boolean =>
@@ -116,9 +117,16 @@ export const useActionQueueStore = create<ActionQueueStore>()((set, get) => ({
   },
 
   setItemsAndOpenWithFundsCheck: async (items) => {
-    const { items: capped, notice } = await reconcileRecommendationsWithAccount(items)
+    // The stock rule first, so a removed buy doesn't take a share of the cash.
+    const ruled = await applyStockRule(items)
+    const { items: capped, notice } = await reconcileRecommendationsWithAccount(ruled.items)
     removalToken++
-    set({ items: capped, isReviewOpen: true, lastResults: null, fundsNotice: notice })
+    set({
+      items: capped,
+      isReviewOpen: true,
+      lastResults: null,
+      fundsNotice: joinNotices(ruled.notice, notice),
+    })
   },
 
   updateItem: (id, patch) => {

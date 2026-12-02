@@ -68,7 +68,7 @@ function knownUnitPrice(rec: OrderRecommendation): number | null {
  * Null when positions can't be read: that must not look like "holds nothing".
  * A holdings-only failure is tolerated as no holdings.
  */
-async function readHeldLongQty(): Promise<Record<string, number> | null> {
+export async function readHeldLongQty(): Promise<Record<string, number> | null> {
   try {
     const [positions, holdings] = await Promise.all([
       positionCommands.getPositions().catch(() => null),

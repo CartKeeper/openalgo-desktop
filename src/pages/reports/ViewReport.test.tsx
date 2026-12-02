@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
+// The stock rule has its own tests (src/lib/stockRule.test.ts); here it passes everything.
+vi.mock('@/lib/stockRule', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/stockRule')>()),
+  applyStockRule: async (items: unknown[]) => ({ items, notice: null }),
+}))
 vi.mock('@/lib/affordability', () => ({ reconcileRecommendationsWithAccount: mocks.reconcile }))
 vi.mock('@/components/trading/ActionReviewModal', () => ({
   ActionReviewModal: (props: { onApply?: unknown; cloneNameRequired?: boolean }) => {

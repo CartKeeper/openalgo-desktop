@@ -240,7 +240,12 @@ CRITICAL — Position-aware constraints:
 - For BUY recommendations (new positions or adding to existing), use reasonable quantities appropriate to the stock price (e.g., 5-10 shares for $100+ stocks, 10-25 for $20-$100 stocks)
 - If the user's portfolio data is provided in the conversation, treat it as the source of truth for what they own"#.to_string();
 
-        format!("{base}\n\n{time}", base = base, time = Self::current_time_context())
+        format!(
+            "{base}\n\n{rule}\n\n{time}",
+            base = base,
+            rule = crate::services::stock_rule::prompt_rule(),
+            time = Self::current_time_context()
+        )
     }
 
     /// Build a ground-truth "current time" block in America/New_York so the model
@@ -570,8 +575,19 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         input: &serde_json::Value,
         state: &AppState,
     ) -> Result<serde_json::Value> {
+        // The stock rule: the AI never screens below $300 million (ETFs are exempt).
+        let market_cap_min = if input["is_etf"].as_bool() == Some(true) {
+            input["market_cap_min"].as_f64()
+        } else {
+            Some(
+                input["market_cap_min"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .max(crate::services::stock_rule::MIN_MARKET_CAP),
+            )
+        };
         let filters = ScreenerFilters {
-            market_cap_min: input["market_cap_min"].as_f64(),
+            market_cap_min,
             market_cap_max: input["market_cap_max"].as_f64(),
             price_min: input["price_min"].as_f64(),
             price_max: input["price_max"].as_f64(),

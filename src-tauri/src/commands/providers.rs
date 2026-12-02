@@ -168,6 +168,26 @@ pub async fn get_yahoo_historical(
     Ok(client.get_historical(&symbol, &interval, &range).await?)
 }
 
+/// Jason's stock rule for buys the AI suggested: one verdict per symbol
+/// (micro caps, and $50-or-less names whose 200-day average is under $100,
+/// are not allowed). See `services::stock_rule`.
+#[tauri::command]
+pub async fn check_stock_rule(
+    state: State<'_, AppState>,
+    symbols: Vec<String>,
+) -> Result<Vec<crate::services::stock_rule::StockRuleVerdict>, AppError> {
+    let yahoo = YahooClient::new((*state.http_client).clone());
+    let (_, fmp) = equibles_and_fmp(&state)?;
+    let mut unique: Vec<String> = Vec::new();
+    for s in symbols {
+        let s = s.trim().to_uppercase();
+        if !s.is_empty() && !unique.contains(&s) {
+            unique.push(s);
+        }
+    }
+    Ok(crate::services::stock_rule::check(&yahoo, fmp.as_ref(), &unique).await)
+}
+
 // ========== FMP (requires API key) ==========
 
 /// Helper to get FMP client with API key

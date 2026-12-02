@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { reconcileRecommendationsWithAccount } from '@/lib/affordability'
+import { applyStockRule, joinNotices } from '@/lib/stockRule'
 import type { OrderRecommendation } from '@/types/actionQueue'
 
 export interface AffordableActions {
@@ -43,7 +44,12 @@ export function useAffordableActions(rawActions: OrderRecommendation[]): Afforda
     let cancelled = false
     setState((s) => ({ ...s, checking: true }))
 
-    reconcileRecommendationsWithAccount(rawActions)
+    // The stock rule first, so a removed buy doesn't take a share of the cash.
+    applyStockRule(rawActions)
+      .then(async (ruled) => {
+        const { items, notice } = await reconcileRecommendationsWithAccount(ruled.items)
+        return { items, notice: joinNotices(ruled.notice, notice) }
+      })
       .then(({ items, notice }) => {
         if (!cancelled) setState({ actions: items, notice, checking: false })
       })

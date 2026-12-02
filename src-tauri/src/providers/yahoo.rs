@@ -127,6 +127,26 @@ impl YahooClient {
         parse_chart_bars(&resp)
     }
 
+    /// A year of daily closes plus the current price and instrument type
+    /// ("EQUITY", "ETF", ...), from one v8 chart request.
+    pub async fn get_chart_facts(&self, symbol: &str) -> Result<ChartFacts, ProviderError> {
+        let url = format!("{}/{}?interval=1d&range=1y", YAHOO_CHART_URL, symbol);
+        let resp: serde_json::Value = self.client
+            .get(&url)
+            .header("User-Agent", "Mozilla/5.0")
+            .send()
+            .await?
+            .json()
+            .await?;
+
+        let meta = &resp["chart"]["result"][0]["meta"];
+        Ok(ChartFacts {
+            price: meta["regularMarketPrice"].as_f64().filter(|p| *p > 0.0),
+            instrument_type: meta["instrumentType"].as_str().map(String::from),
+            closes: parse_chart_bars(&resp)?.into_iter().map(|bar| bar.4).collect(),
+        })
+    }
+
     /// Best-effort analyst target mean and analyst count. Returns `None` on any
     /// HTTP error, non-2xx status, parse failure, or missing field.
     pub async fn get_target_mean(&self, symbol: &str) -> Option<(f64, i32)> {
@@ -146,6 +166,15 @@ impl YahooClient {
         let count = fd["numberOfAnalystOpinions"]["raw"].as_i64()?;
         Some((mean, count as i32))
     }
+}
+
+/// What `get_chart_facts` reads from one daily chart.
+#[derive(Debug, Clone)]
+pub struct ChartFacts {
+    pub price: Option<f64>,
+    pub instrument_type: Option<String>,
+    /// Daily closes, oldest first.
+    pub closes: Vec<f64>,
 }
 
 /// OHLCV bars from a v8 chart response, oldest first. A bar Yahoo left a price
