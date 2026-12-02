@@ -923,4 +923,56 @@ describe('ActionReviewModal plain-English orders and attached stops', () => {
     expect(orders[0]).not.toHaveProperty('order_class')
     expect(orders[0].validity).toBe('DAY')
   })
+
+  it('adds a stop to a buy that has none, waits for its price, then sends it attached', async () => {
+    const { stopLoss: _none, ...noStop } = nvdaBuy
+    seed([noStop])
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(screen.getByText('Limit · Today only')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Add stop' }))
+
+    const stopInput = screen.getByRole('spinbutton', { name: 'NVDA stop price' })
+    expect(stopInput).toHaveValue(null)
+    expect(stopInput).toHaveFocus()
+    expect(screen.getByTestId('stop-line')).toHaveTextContent(
+      'Stop: type a price in "Stop at". If NVDA falls to it after the buy fills, all 6 shares sell at the next available price.'
+    )
+    expect(screen.getByText('Limit · Until I cancel')).toBeInTheDocument()
+    expect(screen.getByText('Enter a stop price above $0.')).toBeInTheDocument()
+    await acknowledge(user)
+    expect(placeButton()).toBeDisabled()
+
+    await user.type(stopInput, '145')
+    expect(screen.getByTestId('stop-line')).toHaveTextContent('Stop: if NVDA falls to $145.00 after the buy fills')
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [{ ...plainBuy, validity: 'GTC', order_class: 'oto', stop_loss_price: 145 }],
+      false
+    )
+  })
+
+  it('offers no Add stop where the stop would not reach the broker', async () => {
+    const { stopLoss: _none, ...noStop } = nvdaBuy
+    seed([noStop, { ...noStop, id: 'g1', symbol: 'BAC', group: 'rotation-1', role: 'buy' }])
+    mocks.getAnalyzeMode.mockResolvedValue({ analyze_mode: true })
+    render(<ActionReviewModal />)
+
+    expect(await screen.findByText(/Paper \(sandbox\) mode\./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add stop' })).toBeNull()
+  })
+
+  it('copies attached stops into the CSV', async () => {
+    // user-event installs its own clipboard; read the copy back from it.
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    await user.click(screen.getByRole('button', { name: 'Copy as CSV' }))
+    expect(await navigator.clipboard.readText()).toBe(
+      'symbol,exchange,side,quantity,price,stop,rationale\r\n' +
+        'NVDA,NASDAQ,BUY,6,150.50,145.00,"A first, smaller buy now that NVDA is 28% below its high."\r\n'
+    )
+  })
 })

@@ -17,6 +17,7 @@ import { reconcileRecommendationsWithAccount } from '@/lib/affordability'
 import { capabilitiesFor } from '@/lib/brokerCapabilities'
 import {
   attachedStopError,
+  canAttachStop,
   cashLeftSentence,
   describeOrder,
   effectiveOrderLength,
@@ -279,7 +280,7 @@ function RecommendationCard({
           <p data-testid="stop-line" className="text-xs text-muted-foreground leading-relaxed">
             {stopText}
           </p>
-          {hasAttachedStop(item) && (
+          {hasAttachedStop(item) ? (
             <Button
               type="button"
               variant="ghost"
@@ -289,6 +290,21 @@ function RecommendationCard({
             >
               Remove stop
             </Button>
+          ) : (
+            // Only where the stop would actually reach the broker. It starts
+            // unpriced: the user types the price, and Place waits for it.
+            live?.stopSupport === 'sent' &&
+            canAttachStop(item) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 shrink-0 text-xs"
+                onClick={() => onUpdate(item.id, { stopLoss: 0 })}
+              >
+                Add stop
+              </Button>
+            )
           )}
         </div>
       )}
@@ -430,8 +446,10 @@ function RecommendationCard({
               type="number"
               min={0}
               step={0.01}
-              value={item.stopLoss ?? 0}
+              // Empty until priced, so a just-added stop doesn't show a misleading 0.
+              value={item.stopLoss ? item.stopLoss : ''}
               onChange={(e) => onUpdate(item.id, { stopLoss: parseFloat(e.target.value) || 0 })}
+              autoFocus={item.stopLoss === 0}
               aria-label={`${item.symbol} stop price`}
               className="h-8 text-xs tabular-nums"
             />

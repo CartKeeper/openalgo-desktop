@@ -18,7 +18,7 @@ function item(overrides: Partial<OrderRecommendation> = {}): OrderRecommendation
   }
 }
 
-const HEADER = 'symbol,exchange,side,quantity,price,rationale'
+const HEADER = 'symbol,exchange,side,quantity,price,stop,rationale'
 
 describe('formatRecommendationsAsCsv', () => {
   it('renders header + one row per item with \\r\\n separators', () => {
@@ -27,7 +27,7 @@ describe('formatRecommendationsAsCsv', () => {
       item({ symbol: 'TSLA', side: 'SELL', quantity: 5, price: 240, rationale: 'Reducing risk' }),
     ])
     expect(csv).toBe(
-      `${HEADER}\r\nAAPL,NASDAQ,BUY,10,180.00,Strong Q2 earnings\r\nTSLA,NASDAQ,SELL,5,240.00,Reducing risk\r\n`
+      `${HEADER}\r\nAAPL,NASDAQ,BUY,10,180.00,,Strong Q2 earnings\r\nTSLA,NASDAQ,SELL,5,240.00,,Reducing risk\r\n`
     )
   })
 
@@ -65,5 +65,26 @@ describe('formatRecommendationsAsCsv', () => {
   it('quotes rationale containing a newline', () => {
     const csv = formatRecommendationsAsCsv([item({ rationale: 'line one\nline two' })])
     expect(csv).toContain(',"line one\nline two"\r\n')
+  })
+
+  it("puts a buy's attached stop in the stop column", () => {
+    const csv = formatRecommendationsAsCsv([
+      item({ symbol: 'NVDA', orderType: 'LIMIT', quantity: 6, price: 150.5, stopLoss: 145, rationale: 'Starter buy' }),
+    ])
+    expect(csv).toBe(`${HEADER}\r\nNVDA,NASDAQ,BUY,6,150.50,145.00,Starter buy\r\n`)
+  })
+
+  it("puts a stop order's trigger in the stop column and leaves trailing stops empty", () => {
+    const csv = formatRecommendationsAsCsv([
+      item({ symbol: 'KO', side: 'SELL', orderType: 'SL-M', price: 0, triggerPrice: 58.25, rationale: 'Protect' }),
+      item({ symbol: 'BAC', side: 'SELL', orderType: 'TRAILING_STOP', price: 0, trailPercent: 4, rationale: 'Trail' }),
+    ])
+    expect(csv).toContain('KO,NASDAQ,SELL,10,0.00,58.25,Protect\r\n')
+    expect(csv).toContain('BAC,NASDAQ,SELL,10,0.00,,Trail\r\n')
+  })
+
+  it('leaves the stop column empty for a stop added but not yet priced', () => {
+    const csv = formatRecommendationsAsCsv([item({ orderType: 'LIMIT', stopLoss: 0 })])
+    expect(csv).toContain(',180.00,,Strong Q2 earnings\r\n')
   })
 })

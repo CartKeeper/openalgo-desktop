@@ -140,6 +140,12 @@ describe('attached stops', () => {
       'Stop: the automatic sell below protects these shares once the buy fills.'
     )
     expect(stopLine({ ...nvdaBuy, side: 'SELL' }, 'sent', false)).toBeNull()
+    expect(stopLine({ ...nvdaBuy, stopLoss: 0 }, 'sent', false)).toContain(
+      'Stop: type a price in "Stop at". If NVDA falls to it after the buy fills, all 6 shares sell'
+    )
+    expect(stopLine({ ...nvdaBuy, stopLoss: 0 }, 'paper', false)).toBe(
+      "The stop isn't simulated in paper mode: only the buy is placed."
+    )
   })
 })
 

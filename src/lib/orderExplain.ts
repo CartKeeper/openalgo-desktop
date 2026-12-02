@@ -153,16 +153,21 @@ export function stopLine(
   }
   if (!hasAttachedStop(item)) return none
 
+  // A stop just added with "Add stop" has no price until one is typed.
+  const priced = (item.stopLoss ?? 0) > 0
   const stop = usd(item.stopLoss ?? 0)
   switch (stopSupport) {
     case 'sent': {
       const all = item.quantity === 1 ? 'the share sells' : `all ${item.quantity} shares sell`
-      return `Stop: if ${item.symbol} falls to ${stop} after the buy fills, ${all} at the next available price. With a stop attached, the order lasts until you cancel it, so the stop keeps protecting the shares after today. Alpaca cancels orders left open 90 days.`
+      const trigger = priced
+        ? `if ${item.symbol} falls to ${stop} after the buy fills`
+        : `type a price in "Stop at". If ${item.symbol} falls to it after the buy fills`
+      return `Stop: ${trigger}, ${all} at the next available price. With a stop attached, the order lasts until you cancel it, so the stop keeps protecting the shares after today. Alpaca cancels orders left open 90 days.`
     }
     case 'paper':
-      return `Stop at ${stop} isn't simulated in paper mode: only the buy is placed.`
+      return `${priced ? `Stop at ${stop}` : 'The stop'} isn't simulated in paper mode: only the buy is placed.`
     case 'unsupported':
-      return `Stop at ${stop} isn't sent: attaching a stop to a buy works with Alpaca only. Set it after the buy fills.`
+      return `${priced ? `Stop at ${stop}` : 'The stop'} isn't sent: attaching a stop to a buy works with Alpaca only. Set it after the buy fills.`
   }
 }
 
