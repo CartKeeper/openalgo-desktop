@@ -839,7 +839,14 @@ export interface HistorifyCatalogItem {
 export interface HistorifyDownloadJob {
   id: string
   job_type: string
-  status: string
+  status:
+    | 'pending'
+    | 'running'
+    | 'paused'
+    | 'completed'
+    | 'completed_with_errors'
+    | 'failed'
+    | 'cancelled'
   total_symbols: number
   completed_symbols: number
   failed_symbols: number
