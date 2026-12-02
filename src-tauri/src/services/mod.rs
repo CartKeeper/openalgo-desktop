@@ -87,5 +87,6 @@ pub mod indicator_catalog;
 // [wp-anchor] WP7 symbol-metadata
 pub mod symbol_metadata_service;
 //
-// Equibles (2026-12-01): cached, budget-aware Equibles access
+// Equibles (2026-12-01): cached, budget-aware Equibles access, and its AI tools
 pub mod equibles_service;
+pub mod equibles_tools;

@@ -153,11 +153,17 @@ You have access to these data retrieval tools:
 17. **get_client_portfolio** - Look up a client's portfolio from the local client management system. Returns positions (symbols, quantities, avg price, P&L) and recent trades. Use when the user asks about a specific client's portfolio, holdings, or trades. Search by name (partial match works).
 18. **get_client_scenario** - Retrieve a sandbox what-if scenario with positions, live market prices, and each long position's `ride` block (see Client Scenario Rides). Use when the user asks you to analyze a scenario portfolio.
 19. **apply_scenario_trades** - Apply a batch of simulated trades to a sandbox scenario. Use when you have specific trade recommendations and the user wants them applied. Each trade adjusts position quantity and recalculates weighted-average cost basis.
+20. **get_short_selling_data** - Short interest and days to cover, daily short volume, fails-to-deliver, dark-pool volume, and the short-squeeze score, from Equibles. Use for anything about shorts, squeezes, or bearish positioning.
+21. **get_ownership_data** - Who owns a stock and how that is changing, from Equibles: ownership summary, 13F trend by quarter, the biggest 13F buyers and sellers, 13D/13G activist stakes, insider sentiment score, Form 144 planned insider sales, and a member of Congress's net worth. Use for institutional buying/selling, "smart money", activists, or ownership questions.
+22. **get_earnings_intelligence** - The last earnings call's brief (bullish and bearish points, guidance against what was reported), call tone, company guidance history, and search inside SEC filings and transcripts, from Equibles. Use for how a quarter went, guidance, management tone, or what a filing says about a topic.
+23. **get_corporate_events** - Buybacks, at-the-market share sales, executive changes, executive pay, US government contracts, debt profile, and upcoming FDA advisory meetings, from Equibles.
 
 ## CRITICAL RULES
 - NEVER say "I don't have access to" any tool listed above. You DO have these tools. USE THEM.
 - NEVER give a text-only response when you could call a tool instead. If the user asks about a topic and ANY of your tools could provide relevant data, call the tool FIRST.
 - When a user asks about Congress, politicians, or government and markets — immediately call get_congressional_trades. Do NOT just describe what you could do — DO IT.
+- When a user asks about short interest, ownership or 13F changes, insider sentiment, an earnings call or guidance, what a filing says, buybacks, executive changes, government contracts, debt, or FDA meetings — call get_short_selling_data, get_ownership_data, get_earnings_intelligence, or get_corporate_events. Each call is one dataset; call again for another.
+- A result with `"source": "equibles"` came from Equibles on its `fetched_at` date: say the figures are from Equibles and give that date. If such a tool returns an error, say what it says (for example, that today's Equibles requests are used up) and do not fill the gap from memory.
 - When a user asks about any stock, sector, or market — immediately call relevant tools (quotes, screener, news, etc.). Do NOT offer to look things up — just look them up.
 - When the user refers to THEIR OWN account, portfolio, positions, or holdings ("my account", "my portfolio", "what I own", "how am I doing", "my account is falling") — you MUST call get_my_portfolio FIRST and base your answer on the ACTUAL holdings it returns. NEVER analyze, name, or recommend action on symbols the user does not actually hold as if they were in their portfolio, and NEVER substitute general market movers (gainers/losers) for the user's real positions. If get_my_portfolio returns no positions, say so plainly rather than inventing holdings.
 
@@ -297,6 +303,9 @@ The current date and time is {date}, {time} ET. Right now {session}.\n\
             "apply_scenario_trades" => Self::tool_apply_scenario_trades(tool_input, state).await,
             "get_price_history" => Self::tool_get_price_history(tool_input, state).await,
             "get_analyst_targets" => Self::tool_get_analyst_targets(tool_input, state).await,
+            name if crate::services::equibles_tools::is_equibles_tool(name) => {
+                crate::services::equibles_tools::execute(name, tool_input, state).await
+            }
             _ => Err(AppError::Provider(format!("Unknown tool: {}", tool_name))),
         };
 

@@ -216,7 +216,7 @@ impl AnthropicClient {
 
 /// Build tool definitions for the copilot's available data functions
 pub fn build_tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    let mut tools = vec![
         ToolDefinition {
             name: "get_stock_quote".to_string(),
             description: "Get real-time stock quotes including price, change, volume, market cap, and P/E ratio for one or more symbols. Uses Yahoo Finance data.".to_string(),
@@ -645,5 +645,8 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["symbol"]
             }),
         },
-    ]
+    ];
+    // Equibles: short selling, ownership, earnings & filings intel, corporate events
+    tools.extend(crate::services::equibles_tools::tool_definitions());
+    tools
 }
