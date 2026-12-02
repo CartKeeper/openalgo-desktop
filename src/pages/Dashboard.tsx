@@ -11,6 +11,7 @@ import {
 import { memo, useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AssetAllocationCard } from '@/components/dashboard/AssetAllocationCard'
+import { LadderWatchCard } from '@/components/dashboard/LadderWatchCard'
 import { LivePositionsCard } from '@/components/dashboard/LivePositionsCard'
 import { MarketMoversCard } from '@/components/dashboard/MarketMoversCard'
 import { MarketsTickerCard } from '@/components/dashboard/MarketsTickerCard'
@@ -30,6 +31,7 @@ import { onModeChange, useThemeStore } from '@/stores/themeStore'
 // these (they own their own data and don't depend on the tick feed). Positions
 // is memoized too — it only re-renders when its position props actually change.
 const MemoPortfolioChartCard = memo(PortfolioChartCard)
+const MemoLadderWatchCard = memo(LadderWatchCard)
 const MemoMarketsTickerCard = memo(MarketsTickerCard)
 const MemoMarketMoversCard = memo(MarketMoversCard)
 const MemoAssetAllocationCard = memo(AssetAllocationCard)
@@ -363,6 +365,9 @@ export default function Dashboard() {
 
       {/* Portfolio value + equity curve (Alpaca portfolio-history) */}
       <MemoPortfolioChartCard />
+
+      {/* One stock's price with its open order lines and what was paid */}
+      <MemoLadderWatchCard positions={positions} />
 
       {/* Portfolio Metrics (USD). P&L / market value come from live positions;
           cash / collateral / margin come from the broker funds endpoint. */}

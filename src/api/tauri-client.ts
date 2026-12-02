@@ -150,7 +150,7 @@ export interface Order {
   action: 'BUY' | 'SELL'
   pricetype: 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
   orderid: string
-  order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending'
+  order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending' | 'held'
   timestamp: string
 }
 

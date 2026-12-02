@@ -216,6 +216,8 @@ mod tests {
             ("EXPIRED", "cancelled"),
             ("REJECTED", "rejected"),
             ("UNKNOWN", "unknown"),
+            // A bracket's sell and stop before the buy fills: passed on as given.
+            ("HELD", "held"),
         ] {
             assert_eq!(watch_status(given), read, "{}", given);
         }

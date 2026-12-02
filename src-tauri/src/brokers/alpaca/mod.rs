@@ -1489,6 +1489,8 @@ fn map_order_status(status: &str) -> String {
         "canceled" | "expired" | "replaced" => "CANCELLED",
         "rejected" => "REJECTED",
         "pending_cancel" | "pending_replace" => "PENDING",
+        // A bracket's sell and stop wait as "held" until the buy fills.
+        "held" => "HELD",
         _ => "UNKNOWN",
     }
     .to_string()
@@ -1600,6 +1602,13 @@ mod order_body_tests {
             broker_symbol: None,
             symbol_token: None,
         }
+    }
+
+    #[test]
+    fn a_brackets_waiting_legs_read_as_held() {
+        assert_eq!(map_order_status("held"), "HELD");
+        assert_eq!(map_order_status("new"), "OPEN");
+        assert_eq!(map_order_status("something_else"), "UNKNOWN");
     }
 
     #[test]
