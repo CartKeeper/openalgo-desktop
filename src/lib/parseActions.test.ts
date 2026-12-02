@@ -127,6 +127,43 @@ describe('parseActionsFromMarkdown strategy fields', () => {
   })
 })
 
+describe('parseActionsFromMarkdown attached stop', () => {
+  const buy = {
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    side: 'BUY',
+    quantity: 6,
+    orderType: 'LIMIT',
+    price: 150.5,
+    stopLoss: 145,
+    rationale: 'A first, smaller buy.',
+  }
+
+  it('keeps the stop on an ungrouped limit or market buy and leaves its order length alone', () => {
+    const [limit, market] = parseActionsFromMarkdown(
+      block([buy, { ...buy, symbol: 'AMD', orderType: 'MARKET', price: 0, stopLoss: '120.5' }]),
+      'copilot'
+    )
+    expect(limit.stopLoss).toBe(145)
+    expect(limit.validity).toBe('DAY')
+    expect(market.stopLoss).toBe(120.5)
+  })
+
+  it('drops the stop on sells, grouped buys, stop-entry buys and non-positive prices', () => {
+    const recs = parseActionsFromMarkdown(
+      block([
+        { ...buy, symbol: 'A', side: 'SELL' },
+        { ...buy, symbol: 'B', group: 'rotation-1', role: 'buy' },
+        { ...buy, symbol: 'C', orderType: 'SL-M', triggerPrice: 160 },
+        { ...buy, symbol: 'D', stopLoss: 0 },
+        { ...buy, symbol: 'E', stopLoss: 'soon' },
+      ]),
+      'copilot'
+    )
+    expect(recs.map((r) => r.stopLoss)).toEqual([undefined, undefined, undefined, undefined, undefined])
+  })
+})
+
 describe('latestAnswerActions', () => {
   const trade = (symbol: string) => ({
     symbol,

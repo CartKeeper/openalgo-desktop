@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest'
+import type { OrderRecommendation } from '@/types/actionQueue'
+import {
+  attachedStopError,
+  cashLeftSentence,
+  describeOrder,
+  effectiveOrderLength,
+  sendsAttachedStop,
+  stopLine,
+} from './orderExplain'
+
+const nvdaBuy: OrderRecommendation = {
+  id: 'n1',
+  symbol: 'NVDA',
+  exchange: 'NASDAQ',
+  side: 'BUY',
+  quantity: 6,
+  orderType: 'LIMIT',
+  product: 'CNC',
+  price: 150.5,
+  rationale: 'A first, smaller buy.',
+  source: 'copilot',
+}
+
+describe('describeOrder', () => {
+  it('explains a Today-only limit buy, with its total and what happens at the close', () => {
+    expect(describeOrder(nvdaBuy, 'DAY')).toBe(
+      'Buy 6 NVDA shares, paying no more than $150.50 each (about $903). ' +
+        "If they can't be bought at $150.50 or less by the 4:00 PM ET close, the order cancels itself and nothing is bought."
+    )
+  })
+
+  it('explains an Until-I-cancel limit buy', () => {
+    expect(describeOrder(nvdaBuy, 'GTC')).toBe(
+      'Buy 6 NVDA shares, paying no more than $150.50 each (about $903). ' +
+        'The order stays open until they can be bought at $150.50 or less, or until you cancel it.'
+    )
+  })
+
+  it('uses "share" and "it" for one share', () => {
+    expect(describeOrder({ ...nvdaBuy, quantity: 1 }, 'DAY')).toContain(
+      "Buy 1 NVDA share, paying no more than $150.50 each (about $151). If it can't be bought"
+    )
+  })
+
+  it('explains market orders without a fixed price', () => {
+    expect(describeOrder({ ...nvdaBuy, orderType: 'MARKET', price: 0 }, 'DAY')).toBe(
+      "Buy 6 NVDA shares at the going price as soon as the market is open. The price isn't fixed: you pay what NVDA trades at then."
+    )
+    expect(describeOrder({ ...nvdaBuy, side: 'SELL', orderType: 'MARKET', price: 0 }, 'DAY')).toContain(
+      'Sell 6 NVDA shares at the going price'
+    )
+  })
+
+  it('explains a protective stop-market sell and when it ends', () => {
+    const stop: OrderRecommendation = {
+      ...nvdaBuy,
+      side: 'SELL',
+      orderType: 'SL-M',
+      price: 0,
+      triggerPrice: 145,
+    }
+    expect(describeOrder(stop, 'DAY')).toBe(
+      'If NVDA falls to $145.00, sell 6 NVDA shares at the next available price. This protection ends at the 4:00 PM ET close.'
+    )
+    expect(describeOrder(stop, 'GTC')).toContain('It stays in place until it sells or you cancel it.')
+  })
+
+  it('warns that a stop-limit sell may not fill', () => {
+    const stopLimit: OrderRecommendation = {
+      ...nvdaBuy,
+      side: 'SELL',
+      orderType: 'SL',
+      price: 144.5,
+      triggerPrice: 145,
+    }
+    expect(describeOrder(stopLimit, 'GTC')).toBe(
+      'If NVDA falls to $145.00, try to sell 6 NVDA shares for no less than $144.50 each. ' +
+        'If the price drops past $144.50 too fast, they may not sell. It stays in place until it sells or you cancel it.'
+    )
+  })
+
+  it('explains a trailing stop by percent', () => {
+    const trailing: OrderRecommendation = {
+      ...nvdaBuy,
+      side: 'SELL',
+      orderType: 'TRAILING_STOP',
+      price: 0,
+      trailPercent: 9.9,
+    }
+    expect(describeOrder(trailing, 'GTC')).toBe(
+      'Sell 6 NVDA shares if the price falls 9.9% from its highest point after this order is placed. It stays in place until it sells or you cancel it.'
+    )
+  })
+})
+
+describe('attached stops', () => {
+  const withStop = { ...nvdaBuy, stopLoss: 145 }
+
+  it('sends the stop only live on a broker that takes it, and then forces Until I cancel', () => {
+    expect(sendsAttachedStop(withStop, 'sent')).toBe(true)
+    expect(effectiveOrderLength(withStop, 'sent')).toBe('GTC')
+    expect(sendsAttachedStop(withStop, 'paper')).toBe(false)
+    expect(effectiveOrderLength(withStop, 'paper')).toBe('DAY')
+    expect(sendsAttachedStop(withStop, 'unsupported')).toBe(false)
+  })
+
+  it('never attaches to a grouped buy or a stop-entry buy', () => {
+    expect(sendsAttachedStop({ ...withStop, group: 'rotation-1' }, 'sent')).toBe(false)
+    expect(sendsAttachedStop({ ...withStop, orderType: 'SL-M' }, 'sent')).toBe(false)
+  })
+
+  it('keeps trailing stops Until I cancel', () => {
+    expect(effectiveOrderLength({ ...nvdaBuy, orderType: 'TRAILING_STOP' }, 'paper')).toBe('GTC')
+  })
+
+  it('needs the stop at least a cent below a limit buy', () => {
+    expect(attachedStopError(withStop)).toBeNull()
+    expect(attachedStopError({ ...withStop, stopLoss: 150.49 })).toBeNull()
+    expect(attachedStopError({ ...withStop, stopLoss: 150.5 })).toBe(
+      'The stop must be below the $150.50 buy price.'
+    )
+    expect(attachedStopError({ ...withStop, stopLoss: 0 })).toBe('Enter a stop price above $0.')
+  })
+
+  it('says what the stop does, or that there is none', () => {
+    expect(stopLine(withStop, 'sent', false)).toBe(
+      'Stop: if NVDA falls to $145.00 after the buy fills, all 6 shares sell at the next available price. ' +
+        'With a stop attached, the order lasts until you cancel it, so the stop keeps protecting the shares after today. ' +
+        'Alpaca cancels orders left open 90 days.'
+    )
+    expect(stopLine(withStop, 'paper', false)).toBe(
+      "Stop at $145.00 isn't simulated in paper mode: only the buy is placed."
+    )
+    expect(stopLine(withStop, 'unsupported', false)).toContain('works with Alpaca only')
+    expect(stopLine(nvdaBuy, 'sent', false)).toBe(
+      'No stop included: nothing sells automatically if NVDA falls.'
+    )
+    expect(stopLine({ ...nvdaBuy, group: 'r1' }, 'sent', true)).toBe(
+      'Stop: the automatic sell below protects these shares once the buy fills.'
+    )
+    expect(stopLine({ ...nvdaBuy, side: 'SELL' }, 'sent', false)).toBeNull()
+  })
+})
+
+describe('cashLeftSentence', () => {
+  it('states what the buys use and what is left', () => {
+    expect(cashLeftSentence(1536, 903, 0, 0)).toBe('This uses about $903, leaving about $633.')
+  })
+
+  it('counts sell proceeds and flags market-price buys it cannot total', () => {
+    expect(cashLeftSentence(1000, 600, 400, 1)).toBe(
+      'After these orders, about $800 is left, counting the sell proceeds, before the 1 buy at the market price.'
+    )
+  })
+
+  it('says nothing when nothing is bought', () => {
+    expect(cashLeftSentence(1000, 0, 400, 0)).toBeNull()
+  })
+})

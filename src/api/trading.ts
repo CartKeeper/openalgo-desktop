@@ -570,6 +570,10 @@ export const tradingApi = {
           amo: o.amo || false,
           trail_price: o.trail_price,
           trail_percent: o.trail_percent,
+          // A buy's attached stop ("oto"): without these the stop would be dropped.
+          order_class: o.order_class,
+          stop_loss_price: o.stop_loss_price,
+          stop_loss_limit_price: o.stop_loss_limit_price,
         })),
         expectedAnalyzeMode
       )

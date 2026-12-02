@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StrategyLeg } from '@/api/tauri-client'
 import { useActionQueueStore } from '@/stores/actionQueueStore'
+import { useAuthStore } from '@/stores/authStore'
 import type { OrderRecommendation } from '@/types/actionQueue'
 import { ActionReviewModal } from './ActionReviewModal'
 
@@ -187,9 +188,9 @@ describe('ActionReviewModal', () => {
     expect(within(cancelCard).queryByText('SELL')).toBeNull()
     expect(within(cancelCard).getByRole('button')).toBeInTheDocument()
 
-    // The other legs keep their inputs; the protect leg carries the GTC badge.
+    // The other legs keep their inputs; the protect leg's badge says it lasts until cancelled.
     expect(screen.getAllByRole('spinbutton').length).toBeGreaterThanOrEqual(3)
-    expect(screen.getByText('Trailing Stop · GTC')).toBeInTheDocument()
+    expect(screen.getByText('Trailing Stop · Until I cancel')).toBeInTheDocument()
 
     // A cancel leg is not a market-priced order: 3 legs (fund, buy, protect), not 4.
     expect(screen.getByText(/plus 3 market-priced orders/)).toBeInTheDocument()
@@ -325,7 +326,7 @@ describe('ActionReviewModal', () => {
     render(<ActionReviewModal />)
 
     expect(screen.getByText('Protect NVDA')).toBeInTheDocument()
-    expect(screen.getByText('Trailing Stop · GTC')).toBeInTheDocument()
+    expect(screen.getByText('Trailing Stop · Until I cancel')).toBeInTheDocument()
     await acknowledge(user)
     expect(placeButton()).toBeEnabled()
     expect(screen.queryByText(MARKET_CLOSED_LINE)).toBeNull()
@@ -783,5 +784,143 @@ describe('ActionReviewModal', () => {
       expect(mocks.getGenericQuote).not.toHaveBeenCalled()
       expect(screen.queryByTestId('scenario-price')).toBeNull()
     })
+  })
+})
+
+describe('ActionReviewModal plain-English orders and attached stops', () => {
+  const nvdaBuy: OrderRecommendation = {
+    id: 'n1',
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    side: 'BUY',
+    quantity: 6,
+    orderType: 'LIMIT',
+    product: 'CNC',
+    price: 150.5,
+    stopLoss: 145,
+    rationale: 'A first, smaller buy now that NVDA is 28% below its high.',
+    source: 'copilot',
+  }
+
+  const signIn = (brokerId: string) =>
+    useAuthStore.setState({
+      user: { username: 'u', broker: brokerId, brokerId, isLoggedIn: true, loginTime: null },
+    })
+
+  beforeEach(() => {
+    signIn('alpaca')
+    mocks.getFunds.mockResolvedValue({ available_cash: 1536 })
+    mocks.tradingPlaceBasketOrder.mockResolvedValue({
+      status: 'success',
+      data: [{ symbol: 'NVDA', exchange: 'NASDAQ', orderId: 'o-1', success: true, message: 'ok' }],
+    })
+    seed([nvdaBuy])
+  })
+
+  afterEach(() => {
+    useAuthStore.setState({ user: null })
+  })
+
+  const plainBuy = {
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    action: 'BUY',
+    product: 'CNC',
+    pricetype: 'LIMIT',
+    price: 150.5,
+    quantity: 6,
+    amo: false,
+  }
+
+  it('explains a live Alpaca buy, and sends it with its stop as one Until-I-cancel order', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(screen.getByTestId('order-explanation')).toHaveTextContent(
+      'Buy 6 NVDA shares, paying no more than $150.50 each (about $903). The order stays open until they can be bought at $150.50 or less, or until you cancel it.'
+    )
+    expect(
+      screen.getByText('Why: A first, smaller buy now that NVDA is 28% below its high.')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('stop-line')).toHaveTextContent(
+      'Stop: if NVDA falls to $145.00 after the buy fills, all 6 shares sell at the next available price.'
+    )
+    expect(screen.getByText('Limit · Until I cancel')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'How long the NVDA order lasts' })).toBeDisabled()
+    expect(screen.getByRole('spinbutton', { name: 'NVDA stop price' })).toHaveValue(145)
+
+    const cash = await screen.findByText(/This uses about \$903, leaving about \$633\./)
+    expect(cash.closest('p')?.textContent?.replace(/\s+/g, ' ')).toBe(
+      'Available to spend (settled): $1,536. This uses about $903, leaving about $633.'
+    )
+
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [{ ...plainBuy, validity: 'GTC', order_class: 'oto', stop_loss_price: 145 }],
+      false
+    )
+  })
+
+  it('gives the Today-only choice back when the stop is removed, and sends a plain buy', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    await user.click(screen.getByRole('button', { name: 'Remove stop' }))
+    expect(screen.getByTestId('stop-line')).toHaveTextContent(
+      'No stop included: nothing sells automatically if NVDA falls.'
+    )
+    expect(screen.getByText('Limit · Today only')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'How long the NVDA order lasts' })).toBeEnabled()
+    expect(screen.getByTestId('order-explanation')).toHaveTextContent(
+      "If they can't be bought at $150.50 or less by the 4:00 PM ET close, the order cancels itself and nothing is bought."
+    )
+
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders).toEqual([{ ...plainBuy, validity: 'DAY' }])
+    expect(orders[0]).not.toHaveProperty('order_class')
+  })
+
+  it('blocks Place while the stop is not below the buy price', async () => {
+    const user = userEvent.setup()
+    seed([{ ...nvdaBuy, stopLoss: 151 }])
+    render(<ActionReviewModal />)
+
+    expect(screen.getByText('The stop must be below the $150.50 buy price.')).toBeInTheDocument()
+    await acknowledge(user)
+    expect(placeButton()).toBeDisabled()
+  })
+
+  it('in paper mode says the stop is not simulated and places only the Today-only buy', async () => {
+    mocks.getAnalyzeMode.mockResolvedValue({ analyze_mode: true })
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(await screen.findByText(/isn't simulated in paper mode/)).toBeInTheDocument()
+    expect(screen.getByText('Limit · Today only')).toBeInTheDocument()
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders, analyzeMode]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders).toEqual([{ ...plainBuy, validity: 'DAY' }])
+    expect(orders[0]).not.toHaveProperty('order_class')
+    expect(analyzeMode).toBe(true)
+  })
+
+  it('on a broker without attached stops says so and sends only the buy', async () => {
+    signIn('schwab')
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(screen.getByTestId('stop-line')).toHaveTextContent('works with Alpaca only')
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders[0]).not.toHaveProperty('order_class')
+    expect(orders[0].validity).toBe('DAY')
   })
 })

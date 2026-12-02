@@ -1401,7 +1401,7 @@ export function buildAnalysisPrompt(
     `- Propose a sensible starter quantity. Set "exchange" to the symbol's US listing (e.g. "NASDAQ" or "NYSE").`
   )
   parts.push(
-    `- Only omit the block entirely for a pure "avoid" with no entry price. Do NOT emit SELL or stop orders for ${symbol} unless the user already holds it (stop-loss / take-profit can be set after the entry fills).`
+    `- Only omit the block entirely for a pure "avoid" with no entry price. Do NOT emit SELL or stop orders for ${symbol} unless the user already holds it. Put your Stop Loss price on the entry order as "stopLoss" (it is attached to the buy and switches on once the buy fills); take-profit can be set after the entry fills.`
   )
 
   return parts.join('\n')

@@ -193,11 +193,11 @@ pub async fn generate_briefing(
 
 /// Example ACTIONS_JSON shown to the model: a funded rotation, then a cancel-and-replace protection group.
 const ACTIONS_EXAMPLE: &str = r#"[
-  { "symbol": "PFE", "exchange": "NYSE", "side": "SELL", "quantity": 11, "orderType": "MARKET", "product": "CNC", "price": 0, "validity": "DAY", "group": "rotation-1", "role": "fund", "rationale": "Dormant: +1.2% net over 30 days, analysts see +2% upside. We've made what we can." },
-  { "symbol": "BAC", "exchange": "NYSE", "side": "BUY", "quantity": 13, "orderType": "MARKET", "product": "CNC", "price": 0, "validity": "DAY", "group": "rotation-1", "role": "buy", "rationale": "Consensus target $58 (+12%), 14 analysts; +6% over 30 days; funded by PFE proceeds + cash." },
-  { "symbol": "BAC", "exchange": "NYSE", "side": "SELL", "quantity": 13, "orderType": "TRAILING_STOP", "product": "CNC", "price": 0, "trailPercent": 4.2, "validity": "GTC", "group": "rotation-1", "role": "protect", "rationale": "Trail 4.2%: BAC moves 2.1% on a normal day." },
-  { "symbol": "NVDA", "exchange": "NASDAQ", "side": "SELL", "group": "protect-NVDA", "role": "cancel", "cancelOrderId": "3f9c2b1e-7a4d-4c8e-9b0f-5d6e7a8b9c01", "rationale": "Cancel the DAY stop at $192 so the GTC trailing stop can replace it." },
-  { "symbol": "NVDA", "exchange": "NASDAQ", "side": "SELL", "quantity": 4, "orderType": "TRAILING_STOP", "product": "CNC", "price": 0, "trailPercent": 9.9, "validity": "GTC", "group": "protect-NVDA", "role": "protect", "rationale": "Trail 9.9%: NVDA moves 3.3% on a normal day and analysts see 40% upside, so it gets room." }
+  { "symbol": "PFE", "exchange": "NYSE", "side": "SELL", "quantity": 11, "orderType": "MARKET", "product": "CNC", "price": 0, "validity": "DAY", "group": "rotation-1", "role": "fund", "rationale": "PFE gained only 1.2% in 30 days and analysts expect just 2% more, so selling it frees the money for something with more room to grow." },
+  { "symbol": "BAC", "exchange": "NYSE", "side": "BUY", "quantity": 13, "orderType": "MARKET", "product": "CNC", "price": 0, "validity": "DAY", "group": "rotation-1", "role": "buy", "rationale": "Analysts' average target for BAC is $58, 12% above today's price (14 analysts), and it rose 6% in 30 days; paid for with the PFE sale plus cash." },
+  { "symbol": "BAC", "exchange": "NYSE", "side": "SELL", "quantity": 13, "orderType": "TRAILING_STOP", "product": "CNC", "price": 0, "trailPercent": 4.2, "validity": "GTC", "group": "rotation-1", "role": "protect", "rationale": "Sells BAC automatically if it falls 4.2% from its highest price; BAC normally moves about 2.1% a day, so ordinary swings won't set it off." },
+  { "symbol": "NVDA", "exchange": "NASDAQ", "side": "SELL", "group": "protect-NVDA", "role": "cancel", "cancelOrderId": "3f9c2b1e-7a4d-4c8e-9b0f-5d6e7a8b9c01", "rationale": "Cancel the stop at $192 that ends today, so the lasting automatic sell below can replace it." },
+  { "symbol": "NVDA", "exchange": "NASDAQ", "side": "SELL", "quantity": 4, "orderType": "TRAILING_STOP", "product": "CNC", "price": 0, "trailPercent": 9.9, "validity": "GTC", "group": "protect-NVDA", "role": "protect", "rationale": "Sells NVDA automatically if it falls 9.9% from its highest price; NVDA normally moves about 3.3% a day and analysts expect 40% more, so it gets extra room." }
 ]"#;
 
 /// The 10-Minute Briefing prompt: the hitchhiker strategy around the injected Ride Report.
@@ -242,7 +242,7 @@ pub fn build_briefing_prompt(
     } else {
         r#"One line per position, from the Ride Report's Protection and Proposed trail columns.
 - Protected: e.g. "NVDA: trailing stop 8.0% working, GTC". Propose nothing.
-- Not protected (and not dismissed, not unknown): propose a GTC trailing stop for the full quantity at the Ride Report's proposed trail, with the reason in plain words, e.g. "Trail 8.0%: NVDA moves 3.3% on a normal day, and analysts see 40% upside, so it gets room."
+- Not protected (and not dismissed, not unknown): propose a GTC trailing stop for the full quantity at the Ride Report's proposed trail, with the reason in plain words, e.g. "Sells NVDA automatically if it falls 8.0% from its highest price; NVDA normally moves about 3.3% a day and analysts expect 40% more, so it gets room."
 - Protection dismissed by you: say so; propose nothing while the quantity is unchanged.
 - Protection unknown: say the open orders could not be read; propose and cancel nothing."#
             .to_string()
@@ -326,6 +326,7 @@ Fields: symbol, exchange, side, quantity, orderType, product ("CNC"), price, rat
 - role: "cancel" | "fund" | "buy" | "protect" | "standalone"
 - cancelOrderId: required when role is "cancel"
 - trailPercent: required for TRAILING_STOP
+- rationale: one sentence in plain English for someone who doesn't trade. No trading jargon (not "trail", "dormant", "tranche", "drawdown", "support", "resistance", "GTC"); say what the order does and why, as in the example.
 
 Example:
 <!-- ACTIONS_JSON
@@ -334,7 +335,7 @@ Example:
 
 Rules:
 - Every TRAILING_STOP has "validity": "GTC" and trailPercent > 0. Never a DAY stop.
-- A cancel carries only symbol, exchange, side "SELL", group, role, cancelOrderId and rationale (e.g. "Cancel the DAY stop at $192 so the GTC trailing stop can replace it."). Only use order ids that appear in the Open Orders block.
+- A cancel carries only symbol, exchange, side "SELL", group, role, cancelOrderId and rationale (e.g. "Cancel the stop at $192 that ends today, so the lasting automatic sell below can replace it."). Only use order ids that appear in the Open Orders block.
 - A `cancel` action has no quantity.
 - A rotation is one group, in this order: cancel legs (one per working sell order on a symbol being sold or re-protected), then the fund sells, then the buy, then the protect trailing stop for the bought symbol. Array order is placement order.
 - If the dormant position is protected, emit a cancel leg for every working sell listed in its Protection cell, before its fund sell.
@@ -395,7 +396,7 @@ mod briefing_prompt_tests {
     #[test]
     fn example_trail_matches_its_upside() {
         // The BAC protect trails 2x its 2.1% swing, which the trail rule allows only below 15% upside.
-        assert!(ACTIONS_EXAMPLE.contains("Consensus target $58 (+12%)"));
+        assert!(ACTIONS_EXAMPLE.contains("$58, 12% above today's price"));
         assert!(ACTIONS_EXAMPLE.contains(r#""trailPercent": 4.2"#));
         assert!(!ACTIONS_EXAMPLE.contains("+15%"));
     }

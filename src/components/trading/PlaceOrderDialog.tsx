@@ -41,6 +41,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { capabilitiesFor, type OrderType, type Validity } from '@/lib/brokerCapabilities'
 import { ORDER_GLOSSARY } from '@/lib/orderGlossary'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
@@ -81,60 +82,6 @@ interface TrendProjection {
   projections: { label: string; days: number; price: number; changePct: number }[]
   r2: number
   dataPoints: number
-}
-
-type OrderType = 'MARKET' | 'LIMIT' | 'SL' | 'SL-M' | 'TRAILING_STOP'
-type Validity = 'DAY' | 'GTC' | 'IOC' | 'FOK'
-
-// ============================================================================
-// Broker Capabilities
-// ============================================================================
-
-const BROKER_CAPABILITIES: Record<
-  string,
-  { orderTypes: OrderType[]; validity: Validity[]; extendedHours: boolean }
-> = {
-  alpaca: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M', 'TRAILING_STOP'],
-    validity: ['DAY', 'GTC', 'IOC', 'FOK'],
-    extendedHours: true,
-  },
-  tradier: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M', 'TRAILING_STOP'],
-    validity: ['DAY', 'GTC'],
-    extendedHours: false,
-  },
-  schwab: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M', 'TRAILING_STOP'],
-    validity: ['DAY', 'GTC'],
-    extendedHours: true,
-  },
-  ibkr: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M', 'TRAILING_STOP'],
-    validity: ['DAY', 'GTC', 'IOC'],
-    extendedHours: true,
-  },
-  angel: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M'],
-    validity: ['DAY'],
-    extendedHours: true,
-  },
-  zerodha: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M'],
-    validity: ['DAY', 'IOC'],
-    extendedHours: true,
-  },
-  fyers: {
-    orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M'],
-    validity: ['DAY', 'IOC'],
-    extendedHours: true,
-  },
-}
-
-const DEFAULT_CAPABILITIES = {
-  orderTypes: ['MARKET', 'LIMIT', 'SL', 'SL-M', 'TRAILING_STOP'] as OrderType[],
-  validity: ['DAY', 'GTC', 'IOC', 'FOK'] as Validity[],
-  extendedHours: true,
 }
 
 // ============================================================================
@@ -337,9 +284,7 @@ export function PlaceOrderDialog({
 
   // Broker capabilities
   const brokerId = useAuthStore((s) => s.user?.brokerId)
-  const capabilities = brokerId
-    ? BROKER_CAPABILITIES[brokerId] || DEFAULT_CAPABILITIES
-    : DEFAULT_CAPABILITIES
+  const capabilities = capabilitiesFor(brokerId)
 
   // Symbol search
   const [symbolQuery, setSymbolQuery] = useState('')

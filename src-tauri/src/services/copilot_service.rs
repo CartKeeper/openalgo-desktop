@@ -208,8 +208,8 @@ When your analysis leads to specific trade recommendations (buy, sell, set stop 
 Format (place at the very end of your response):
 <!-- ACTIONS_JSON
 [
-  { "symbol": "AAPL", "exchange": "NASDAQ", "side": "BUY", "quantity": 10, "orderType": "LIMIT", "product": "CNC", "price": 185.50, "rationale": "Near support at $184, strong fundamentals" },
-  { "symbol": "TSLA", "exchange": "NASDAQ", "side": "SELL", "quantity": 5, "orderType": "TRAILING_STOP", "product": "CNC", "price": 0, "trailPercent": 5, "rationale": "Extended above resistance, lock in gains with trailing stop" }
+  { "symbol": "AAPL", "exchange": "NASDAQ", "side": "BUY", "quantity": 10, "orderType": "LIMIT", "product": "CNC", "price": 185.50, "stopLoss": 178.00, "rationale": "AAPL has stopped falling near $184 several times lately, and the business is strong." },
+  { "symbol": "TSLA", "exchange": "NASDAQ", "side": "SELL", "quantity": 5, "orderType": "TRAILING_STOP", "product": "CNC", "price": 0, "trailPercent": 5, "rationale": "TSLA has run well past where it usually stalls; this sells automatically if it drops 5% from its highest price, keeping most of the gain." }
 ]
 -->
 
@@ -224,8 +224,9 @@ Rules for ACTIONS_JSON:
   - BUY stop (breakout entry): triggerPrice ABOVE the current price; for SL, "price" (limit) must be AT or ABOVE triggerPrice.
   - A stop order has exactly ONE stop level. Do not put a take-profit or a different SMA in the limit field — that field is only the protective limit just past the stop.
 - "trailPrice" or "trailPercent" is for TRAILING_STOP orders (dollar amount or percentage)
+- "stopLoss" goes on a BUY of shares (LIMIT or MARKET, no "group") whenever your analysis gives a protective stop for those shares: the stop price. The app attaches it to the buy as one order; the broker switches the stop on only after the buy fills, and the order stays open until the user cancels it so the stop keeps protecting the shares. It must be below the buy's limit price (for a MARKET buy, below the current price). Put the stop here — never as a separate SELL row for shares the user doesn't hold yet.
 - "exchange" should be the stock's primary exchange (e.g., "NASDAQ", "NYSE")
-- "rationale" is a brief 1-sentence reason for the trade
+- "rationale" is one sentence in plain English for someone who doesn't trade. No trading jargon: don't write tranche, drawdown, support, resistance, confirmation, breakout, extended, consolidation or mean reversion; say what you mean instead. E.g. "A first, smaller buy now that NVDA is 28% below its high; buy more later only if it climbs back over $157."
 - Include ALL recommended trades in a single ACTIONS_JSON block
 - This block is invisible to the user — it is parsed programmatically by the app
 - ALWAYS write your full prose analysis FIRST, then add the ACTIONS_JSON block at the very end

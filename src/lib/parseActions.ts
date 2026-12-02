@@ -80,6 +80,17 @@ export function parseActionsFromMarkdown(
         if (role === 'protect' && !PROTECT_ORDER_TYPES.has(orderType)) continue
         // Trailing stops only make sense as GTC; otherwise honor an explicit GTC, else DAY.
         const validity = orderType === 'TRAILING_STOP' || item.validity === 'GTC' ? 'GTC' : 'DAY'
+        const group = typeof item.group === 'string' && item.group ? item.group : undefined
+        const side = role === 'protect' || item.side === 'SELL' ? 'SELL' : 'BUY'
+        // A stop rides along only on an ungrouped limit or market buy; grouped buys
+        // get their own protect leg.
+        const stopLoss = Number(item.stopLoss)
+        const attachesStop =
+          side === 'BUY' &&
+          !group &&
+          !isCancel &&
+          (orderType === 'LIMIT' || orderType === 'MARKET') &&
+          stopLoss > 0
 
         results.push(
           normalizeStopOrder({
@@ -87,7 +98,7 @@ export function parseActionsFromMarkdown(
             symbol: String(item.symbol).toUpperCase(),
             exchange: item.exchange || 'US',
             // A protect always protects a held (or just-bought) long, so it always sells.
-            side: role === 'protect' || item.side === 'SELL' ? 'SELL' : 'BUY',
+            side,
             quantity: isCancel ? 0 : Math.max(1, Math.floor(Number(item.quantity) || 1)),
             orderType,
             product: item.product || 'CNC',
@@ -96,7 +107,8 @@ export function parseActionsFromMarkdown(
             trailPrice: item.trailPrice ? Number(item.trailPrice) : undefined,
             trailPercent: item.trailPercent ? Number(item.trailPercent) : undefined,
             validity,
-            group: typeof item.group === 'string' && item.group ? item.group : undefined,
+            stopLoss: attachesStop ? stopLoss : undefined,
+            group,
             role,
             cancelOrderId: cancelOrderId || undefined,
             rationale: item.rationale || '',

@@ -14,6 +14,19 @@ import {
 } from '@/api/tauri-client'
 import { type PlaceOrderRequest, tradingApi } from '@/api/trading'
 import { reconcileRecommendationsWithAccount } from '@/lib/affordability'
+import { capabilitiesFor } from '@/lib/brokerCapabilities'
+import {
+  attachedStopError,
+  cashLeftSentence,
+  describeOrder,
+  effectiveOrderLength,
+  hasAttachedStop,
+  ORDER_LENGTH_LABELS,
+  type OrderLength,
+  sendsAttachedStop,
+  type StopSupport,
+  stopLine,
+} from '@/lib/orderExplain'
 import { needsLivePrice, priceScenarioItems } from '@/lib/scenarioPricing'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,6 +50,7 @@ import {
 import { formatRecommendationsAsCsv } from '@/lib/csvRecommendations'
 import { cn } from '@/lib/utils'
 import { groupHeader, useActionQueueStore } from '@/stores/actionQueueStore'
+import { useAuthStore } from '@/stores/authStore'
 import type { BasketOrderResult, OrderRecommendation, StrategyLegResult } from '@/types/actionQueue'
 
 const ORDER_TYPE_LABELS: Record<string, string> = {
@@ -50,21 +64,25 @@ const ORDER_TYPE_LABELS: Record<string, string> = {
 /** How often the market clock is re-read while a gated batch sits in review. */
 const MARKET_CLOCK_POLL_MS = 60_000
 
-/** Price, validity and trailing fields — identical on both placement paths. */
-function orderTerms(item: OrderRecommendation) {
+/** Price, validity, trailing and attached-stop fields — identical on both placement paths. */
+function orderTerms(item: OrderRecommendation, stopSupport: StopSupport) {
   const isTrailing = item.orderType === 'TRAILING_STOP'
   return {
     price: item.orderType === 'MARKET' || isTrailing ? 0 : item.price,
     trigger_price: item.triggerPrice,
-    validity: item.validity ?? 'DAY',
+    validity: effectiveOrderLength(item, stopSupport),
     amo: false,
     trail_price: isTrailing ? item.trailPrice : undefined,
     trail_percent: isTrailing ? item.trailPercent : undefined,
+    // A buy and its stop go as one "oto" order: the broker arms the stop once the buy fills.
+    ...(sendsAttachedStop(item, stopSupport)
+      ? { order_class: 'oto', stop_loss_price: Math.round((item.stopLoss ?? 0) * 100) / 100 }
+      : {}),
   }
 }
 
 /** Ungrouped batches: the `tradingApi.placeBasketOrder` request shape. */
-function toBasketRequest(item: OrderRecommendation): PlaceOrderRequest {
+function toBasketRequest(item: OrderRecommendation, stopSupport: StopSupport): PlaceOrderRequest {
   return {
     symbol: item.symbol,
     exchange: item.exchange,
@@ -72,12 +90,12 @@ function toBasketRequest(item: OrderRecommendation): PlaceOrderRequest {
     product: item.product,
     pricetype: item.orderType,
     quantity: item.quantity,
-    ...orderTerms(item),
+    ...orderTerms(item, stopSupport),
   }
 }
 
 /** Grouped batches: one strategy leg per item, in item order. */
-function buildStrategyLegs(items: OrderRecommendation[]): StrategyLeg[] {
+function buildStrategyLegs(items: OrderRecommendation[], stopSupport: StopSupport): StrategyLeg[] {
   return items.map((item) => {
     if (item.role === 'cancel') {
       return {
@@ -94,7 +112,7 @@ function buildStrategyLegs(items: OrderRecommendation[]): StrategyLeg[] {
       quantity: item.quantity,
       order_type: item.orderType,
       product: item.product,
-      ...orderTerms(item),
+      ...orderTerms(item, stopSupport),
     }
     return {
       group: item.group ?? null,
@@ -178,18 +196,39 @@ function useMarketGate(enabled: boolean) {
 /** Scenario mode, $0 trade: 'loading', the live quote it applies at, or null (no quote). */
 type ScenarioPrice = 'loading' | number | null
 
+/** What an order card needs to explain itself on the order-placing path. */
+interface LiveCardContext {
+  stopSupport: StopSupport
+  /** The broker takes good-until-cancelled orders. */
+  gtcAllowed: boolean
+  /** A protect leg in this buy's group covers the bought shares. */
+  groupProtected: boolean
+}
+
 function RecommendationCard({
   item,
   onUpdate,
   onRemove,
   scenarioPrice,
+  live,
 }: {
   item: OrderRecommendation
   onUpdate: (id: string, patch: Partial<OrderRecommendation>) => void
   onRemove: (id: string) => void
   /** Only set for a scenario trade with no price of its own. */
   scenarioPrice?: ScenarioPrice
+  /** Set on the order-placing path (live or paper); scenario cards leave it out. */
+  live?: LiveCardContext
 }) {
+  const typeLabel = ORDER_TYPE_LABELS[item.orderType] || item.orderType
+  const length: OrderLength | null = live ? effectiveOrderLength(item, live.stopSupport) : null
+  const stopSent = live ? sendsAttachedStop(item, live.stopSupport) : false
+  const stopError = stopSent ? attachedStopError(item) : null
+  const stopText = live ? stopLine(item, live.stopSupport, live.groupProtected) : null
+  // Trailing stops are always GTC; a buy sent with its stop must stay GTC so the stop outlives today.
+  const lengthLocked =
+    !!live && (item.orderType === 'TRAILING_STOP' || stopSent || !live.gtcAllowed)
+
   return (
     <div className="rounded-lg border p-3 space-y-2">
       <div className="flex items-center justify-between">
@@ -206,9 +245,11 @@ function RecommendationCard({
             {item.side}
           </Badge>
           <Badge variant="outline" className="text-[10px]">
-            {item.validity === 'GTC'
-              ? `${ORDER_TYPE_LABELS[item.orderType] || item.orderType} · GTC`
-              : ORDER_TYPE_LABELS[item.orderType] || item.orderType}
+            {length
+              ? `${typeLabel} · ${ORDER_LENGTH_LABELS[length]}`
+              : item.validity === 'GTC'
+                ? `${typeLabel} · GTC`
+                : typeLabel}
           </Badge>
         </div>
         <Button
@@ -221,8 +262,40 @@ function RecommendationCard({
         </Button>
       </div>
 
+      {length && (
+        <p data-testid="order-explanation" className="text-xs leading-relaxed">
+          {describeOrder(item, length)}
+        </p>
+      )}
+
       {item.rationale && (
-        <p className="text-xs text-muted-foreground leading-relaxed">{item.rationale}</p>
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {live ? `Why: ${item.rationale}` : item.rationale}
+        </p>
+      )}
+
+      {stopText && (
+        <div className="flex items-start justify-between gap-2">
+          <p data-testid="stop-line" className="text-xs text-muted-foreground leading-relaxed">
+            {stopText}
+          </p>
+          {hasAttachedStop(item) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0 text-xs"
+              onClick={() => onUpdate(item.id, { stopLoss: undefined })}
+            >
+              Remove stop
+            </Button>
+          )}
+        </div>
+      )}
+      {stopError && (
+        <p className="text-xs font-semibold leading-[1.4] text-red-600 dark:text-red-400">
+          {stopError}
+        </p>
       )}
 
       {scenarioPrice !== undefined && (
@@ -330,6 +403,40 @@ function RecommendationCard({
             </SelectContent>
           </Select>
         </div>
+        {live && length && (
+          <div className="space-y-1">
+            <Label className="text-[10px] text-muted-foreground">Lasts</Label>
+            <Select
+              value={length}
+              disabled={lengthLocked}
+              onValueChange={(val) => onUpdate(item.id, { validity: val as OrderLength })}
+            >
+              <SelectTrigger className="h-8 text-xs" aria-label={`How long the ${item.symbol} order lasts`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="DAY">{ORDER_LENGTH_LABELS.DAY}</SelectItem>
+                {(live.gtcAllowed || length === 'GTC') && (
+                  <SelectItem value="GTC">{ORDER_LENGTH_LABELS.GTC}</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {stopSent && (
+          <div className="space-y-1">
+            <Label className="text-[10px] text-muted-foreground">Stop at</Label>
+            <Input
+              type="number"
+              min={0}
+              step={0.01}
+              value={item.stopLoss ?? 0}
+              onChange={(e) => onUpdate(item.id, { stopLoss: parseFloat(e.target.value) || 0 })}
+              aria-label={`${item.symbol} stop price`}
+              className="h-8 text-xs tabular-nums"
+            />
+          </div>
+        )}
       </div>
     </div>
   )
@@ -422,6 +529,11 @@ export function ActionReviewModal({
   const [scenarioQuotes, setScenarioQuotes] = useState<Record<string, number> | null>(null)
 
   const isLivePath = !onApply
+  const brokerCapabilities = capabilitiesFor(useAuthStore((s) => s.user?.brokerId))
+  // What happens to a buy's attached stop. Mode unread counts as LIVE (fail safe);
+  // the sandbox places only the buy.
+  const stopSupport: StopSupport =
+    liveMode === false ? 'paper' : brokerCapabilities.attachedStop ? 'sent' : 'unsupported'
   // Rotation legs (cancel / fund / buy) only make sense while the market is open.
   const needsMarketGate =
     isLivePath && items.some((i) => i.role === 'cancel' || i.role === 'fund' || i.role === 'buy')
@@ -650,7 +762,7 @@ export function ActionReviewModal({
         // Sequenced on the backend: cancel → fund (waits for fills) → buy → protect.
         // Same acknowledged-mode contract as the basket path below.
         const legResults = await orderCommands.placeStrategyBasket(
-          buildStrategyLegs(items),
+          buildStrategyLegs(items, stopSupport),
           !freshLive
         )
         showPlacementResults(legResultsToBasketResults(legResults, items), true)
@@ -658,7 +770,7 @@ export function ActionReviewModal({
       }
 
       const response = await tradingApi.placeBasketOrder(
-        items.map(toBasketRequest),
+        items.map((item) => toBasketRequest(item, stopSupport)),
         // Pass the acknowledged analyze-mode to the backend. It re-reads the same
         // authority at routing time and rejects if it no longer matches — so no
         // background mode flip between this confirmation and execution can route a
@@ -725,9 +837,33 @@ export function ActionReviewModal({
     return sum + i.quantity * unitPrice
   }, 0)
   const realisticDownside = buyCost * 0.25
+  // Buys at the market price have no price to add into buyCost.
+  const unpricedBuys = items.filter(
+    (i) => i.side === 'BUY' && i.role !== 'cancel' && !(i.price > 0)
+  ).length
+  const cashLeft =
+    availableCash !== null
+      ? cashLeftSentence(availableCash, buyCost, sellProceeds, unpricedBuys)
+      : null
   const usd = (n: number) =>
     n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
   const showGateB = isLivePath && !showResults && items.length > 0
+  // A stop that would go to the broker with an unusable price blocks Place.
+  const hasStopProblem =
+    isLivePath &&
+    items.some((i) => sendsAttachedStop(i, stopSupport) && attachedStopError(i) !== null)
+  const liveCardFor = (item: OrderRecommendation): LiveCardContext | undefined =>
+    isLivePath
+      ? {
+          stopSupport,
+          gtcAllowed: brokerCapabilities.validity.includes('GTC'),
+          groupProtected:
+            !!item.group &&
+            items.some(
+              (o) => o.group === item.group && o.role === 'protect' && o.symbol === item.symbol
+            ),
+        }
+      : undefined
   const showMarketClosed =
     needsMarketGate && !showResults && marketClock !== null && !marketClock.isOpen
 
@@ -750,6 +886,7 @@ export function ActionReviewModal({
         onUpdate={updateItem}
         onRemove={removeItem}
         scenarioPrice={scenarioPriceFor(item)}
+        live={liveCardFor(item)}
       />
     )
   // null (unread) or true => treat as LIVE; only an authoritative `false` is paper.
@@ -922,10 +1059,12 @@ export function ActionReviewModal({
             {availableCash !== null && (
               <p className="text-xs text-muted-foreground">
                 Available to spend (settled): <strong className="text-foreground">{usd(availableCash)}</strong>
-                {buyCost > availableCash + sellProceeds && (
+                {buyCost > availableCash + sellProceeds ? (
                   <span className="text-red-600 dark:text-red-400">
                     {' '}— this basket's buys exceed it and will be reduced at placement.
                   </span>
+                ) : (
+                  cashLeft && <>. {cashLeft}</>
                 )}
               </p>
             )}
@@ -976,6 +1115,7 @@ export function ActionReviewModal({
                   (cloneNameRequired && cloneName.trim().length === 0) ||
                   (!!onApply && scenarioQuotes === null) ||
                   (showGateB && isLive && !acknowledged) ||
+                  hasStopProblem ||
                   (needsMarketGate && (marketClock === null || !marketClock.isOpen))
                 }
                 className="bg-primary"
