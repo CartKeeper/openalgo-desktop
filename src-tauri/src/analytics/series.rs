@@ -11,6 +11,8 @@ use super::returns::ValuationPoint;
 use crate::error::Result;
 use crate::providers::fmp::FmpClient;
 use crate::providers::types::DailyClose;
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data;
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use futures_util::StreamExt;
@@ -19,26 +21,25 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Provider requests in flight at once (closes per symbol, sector lookups).
 pub const FETCH_CONCURRENCY: usize = 4;
 
-/// A source of daily closes, so the series can be fed from FMP or a fixture.
+/// A source of daily closes, so the series can be fed from the providers or a fixture.
 #[async_trait]
 pub trait DailyCloses: Send + Sync {
     /// Closes of `symbol` inside `[from, to]`, any order.
     async fn closes(&self, symbol: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<(NaiveDate, f64)>>;
 }
 
-/// Daily closes from FMP's end-of-day endpoint (`FmpClient::get_daily_closes`).
-pub struct FmpCloses<'a> {
-    pub client: &'a FmpClient,
+/// Daily closes, Equibles first and FMP as its backup (`market_data::daily_closes`).
+pub struct MarketCloses<'a> {
+    pub equibles: Option<&'a Equibles>,
+    pub fmp: Option<&'a FmpClient>,
 }
 
 #[async_trait]
-impl DailyCloses for FmpCloses<'_> {
+impl DailyCloses for MarketCloses<'_> {
     async fn closes(&self, symbol: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<(NaiveDate, f64)>> {
-        let raw = self
-            .client
-            .get_daily_closes(symbol, &from.format("%Y-%m-%d").to_string(), &to.format("%Y-%m-%d").to_string())
-            .await?;
-        Ok(parse_daily_closes(raw))
+        let (from, to) = (from.format("%Y-%m-%d").to_string(), to.format("%Y-%m-%d").to_string());
+        let sourced = market_data::daily_closes(self.equibles, self.fmp, symbol, &from, &to).await?;
+        Ok(parse_daily_closes(sourced.data))
     }
 }
 

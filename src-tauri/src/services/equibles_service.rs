@@ -61,6 +61,7 @@ pub fn request_key(path: &str, query: &[(&str, String)]) -> String {
 }
 
 /// Equibles with the app's cache and daily budget.
+#[derive(Clone)]
 pub struct Equibles {
     client: EquiblesClient,
     sqlite: Arc<SqliteDb>,
@@ -149,6 +150,11 @@ impl Equibles {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The UTC date Equibles counts by.
+    pub fn today(&self) -> chrono::NaiveDate {
+        self.clock.now().date_naive()
     }
 
     /// Count a lookup FMP answered because Equibles could not.

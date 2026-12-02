@@ -20,6 +20,8 @@ use tracing::warn;
 
 use crate::error::Result;
 use crate::providers::fmp::FmpClient;
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data;
 use crate::providers::fred::FredClient;
 use crate::providers::types::{DailyClose, FredObservation};
 use crate::providers::yahoo::YahooClient;
@@ -487,7 +489,14 @@ fn fred_client(state: &AppState) -> Option<FredClient> {
     }
 }
 
-async fn fetch_detail(fmp: Option<&FmpClient>, yahoo: &YahooClient, symbol: &str, from: &str, to: &str) -> HoldingDetail {
+async fn fetch_detail(
+    eq: Option<&Equibles>,
+    fmp: Option<&FmpClient>,
+    yahoo: &YahooClient,
+    symbol: &str,
+    from: &str,
+    to: &str,
+) -> HoldingDetail {
     let mut detail = HoldingDetail::default();
     if let Some(fmp) = fmp {
         match fmp.get_company_profile(symbol).await {
@@ -526,9 +535,10 @@ async fn fetch_detail(fmp: Option<&FmpClient>, yahoo: &YahooClient, symbol: &str
             Err(e) => detail.note_failure("FMP headlines", symbol, e),
         }
     }
-    let fmp_closes = fmp.map(|fmp| fmp.get_daily_closes(symbol, from, to));
+    let provider_closes = (eq.is_some() || fmp.is_some())
+        .then(|| async move { market_data::daily_closes(eq, fmp, symbol, from, to).await.map(|s| s.data) });
     let yahoo_closes = yahoo.get_historical(symbol, "1d", "2y");
-    let closes = closes_with_fallback(fmp_closes, yahoo_closes, symbol, &mut detail).await;
+    let closes = closes_with_fallback(provider_closes, yahoo_closes, symbol, &mut detail).await;
     detail.closes = closes;
     detail
 }
@@ -536,11 +546,11 @@ async fn fetch_detail(fmp: Option<&FmpClient>, yahoo: &YahooClient, symbol: &str
 /// One Yahoo daily bar: (date, open, high, low, close, volume).
 type YahooBar = (String, f64, f64, f64, f64, i64);
 
-const PRICE_HISTORY: &str = "Price history (FMP and Yahoo)";
+const PRICE_HISTORY: &str = "Price history (Equibles, FMP and Yahoo)";
 
-/// Daily closes, oldest first: FMP when it answers with bars, else Yahoo (the
-/// same chain as `ride_report::load_daily_bars`, whose failure log is not
-/// redacted). Failures are logged with any key masked; only a failure of both
+/// Daily closes, oldest first: Equibles then FMP (`market_data::daily_closes`)
+/// when they answer with bars, else Yahoo (the same chain as
+/// `ride_report::load_daily_bars`, whose failure log is not redacted). Failures are logged with any key masked; only a failure of both
 /// is recorded on `detail`.
 async fn closes_with_fallback<F, Y>(fmp: Option<F>, yahoo: Y, symbol: &str, detail: &mut HoldingDetail) -> Vec<f64>
 where
@@ -552,7 +562,7 @@ where
             Ok(bars) if !bars.is_empty() => return bars.into_iter().map(|b| b.close).collect(),
             Ok(_) => {}
             // Yahoo is tried next, so this alone is not missing data.
-            Err(e) => log_failure("FMP price history", symbol, e),
+            Err(e) => log_failure("Equibles/FMP price history", symbol, e),
         }
     }
     match yahoo.await {
@@ -656,6 +666,7 @@ pub async fn build(state: &AppState, scenario_id: i64) -> Result<Dossier> {
             "FMP market data (no API key configured): company profiles, ratios, analyst targets and headlines".to_string(),
         );
     }
+    let equibles = Equibles::from_state(state).ok().flatten();
     let yahoo = YahooClient::new((*state.http_client).clone());
     let now_et = Utc::now().with_timezone(&New_York);
     let today = now_et.date_naive();
@@ -666,11 +677,12 @@ pub async fn build(state: &AppState, scenario_id: i64) -> Result<Dossier> {
     let detailed_count = detailed_symbols.len();
     let details: Vec<(String, HoldingDetail)> = {
         let fmp = fmp.as_ref();
+        let equibles = equibles.as_ref();
         let yahoo = &yahoo;
         let (from, to) = (from.as_str(), to.as_str());
         stream::iter(detailed_symbols)
             .map(move |symbol| async move {
-                let detail = fetch_detail(fmp, yahoo, &symbol, from, to).await;
+                let detail = fetch_detail(equibles, fmp, yahoo, &symbol, from, to).await;
                 (symbol, detail)
             })
             .buffer_unordered(LOOKUP_CONCURRENCY)

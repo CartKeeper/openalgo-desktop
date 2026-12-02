@@ -4,6 +4,8 @@ use crate::error::AppError;
 use crate::providers::fmp::FmpClient;
 use crate::providers::fred::FredClient;
 use crate::providers::yahoo::YahooClient;
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data::{self, Chamber};
 use crate::providers::types::*;
 use crate::state::AppState;
 use tauri::State;
@@ -151,6 +153,18 @@ async fn get_fmp_client(state: &State<'_, AppState>) -> Result<FmpClient, AppErr
     Ok(FmpClient::new((*state.http_client).clone(), api_key))
 }
 
+/// Equibles and FMP, each only when its key is saved, for data read
+/// Equibles first with FMP as its backup (`services::market_data`).
+fn equibles_and_fmp(state: &State<'_, AppState>) -> Result<(Option<Equibles>, Option<FmpClient>), AppError> {
+    let equibles = Equibles::from_state(state)?;
+    let fmp = state
+        .sqlite
+        .get_provider_key("fmp", &state.security)?
+        .filter(|k| !k.trim().is_empty())
+        .map(|k| FmpClient::new((*state.http_client).clone(), k));
+    Ok((equibles, fmp))
+}
+
 /// Get company profile from FMP
 #[tauri::command]
 pub async fn get_company_profile(
@@ -294,8 +308,9 @@ pub async fn get_senate_trades_by_name(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<CongressionalTrade>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_senate_trades_by_name(&name).await?)
+    let (equibles, fmp) = equibles_and_fmp(&state)?;
+    let sourced = market_data::congress_trades_by_member(equibles.as_ref(), fmp.as_ref(), &name, Chamber::Senate).await?;
+    Ok(sourced.data)
 }
 
 /// Get latest House financial disclosures
@@ -315,8 +330,9 @@ pub async fn get_house_trades_by_name(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<CongressionalTrade>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_house_trades_by_name(&name).await?)
+    let (equibles, fmp) = equibles_and_fmp(&state)?;
+    let sourced = market_data::congress_trades_by_member(equibles.as_ref(), fmp.as_ref(), &name, Chamber::House).await?;
+    Ok(sourced.data)
 }
 
 // ========== FRED (requires API key) ==========

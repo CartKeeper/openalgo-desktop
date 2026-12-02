@@ -10,6 +10,8 @@ use crate::providers::types::PriceTarget;
 use crate::providers::yahoo::YahooClient;
 use crate::services::activities_service::ActivitiesService;
 use crate::services::copilot_service::CopilotService;
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data;
 use crate::services::funds_service::FundsService;
 use crate::services::market_status_service::MarketStatusService;
 use crate::services::orderbook_service::OrderbookService;
@@ -432,10 +434,16 @@ fn is_full_size_trailing_stop(s: &ExistingStop, position_qty: f64) -> bool {
 
 /// Positions exactly as `generate_briefing` reads them: broker first, manual portfolio as fallback.
 /// Daily closes, ascending. FMP first, Yahoo when FMP fails or returns nothing.
-async fn load_closes(fmp: Option<&FmpClient>, yahoo: &YahooClient, symbol: &str, today: NaiveDate) -> Vec<f64> {
+async fn load_closes(
+    eq: Option<&Equibles>,
+    fmp: Option<&FmpClient>,
+    yahoo: &YahooClient,
+    symbol: &str,
+    today: NaiveDate,
+) -> Vec<f64> {
     let from = (today - Duration::days(CLOSES_LOOKBACK_DAYS)).format("%Y-%m-%d").to_string();
     let to = today.format("%Y-%m-%d").to_string();
-    let (_, bars) = load_daily_bars(fmp, yahoo, symbol, &from, &to, "3mo").await;
+    let (_, bars) = load_daily_bars(eq, fmp, yahoo, symbol, &from, &to, "3mo").await;
     bars.into_iter().map(|b| b.close).collect()
 }
 
@@ -498,6 +506,7 @@ const CLIENT_LOOKUP_CONCURRENCY: usize = 6;
 /// Closes and analyst target per symbol, keyed by uppercase symbol. A failed lookup
 /// leaves that field empty rather than failing the whole scenario.
 pub(crate) async fn load_client_market_data(
+    eq: Option<&Equibles>,
     fmp: Option<&FmpClient>,
     yahoo: &YahooClient,
     symbols: Vec<String>,
@@ -510,7 +519,7 @@ pub(crate) async fn load_client_market_data(
                 return (key, data);
             }
             let (closes, target) =
-                join(load_closes(fmp, yahoo, &symbol, today), load_target(fmp, yahoo, &symbol, today)).await;
+                join(load_closes(eq, fmp, yahoo, &symbol, today), load_target(fmp, yahoo, &symbol, today)).await;
             let data = ClientMarketData { closes, target };
             remember_market_data(&key, today, &data);
             (key, data)
@@ -587,6 +596,7 @@ async fn load_held_positions(state: &AppState) -> Vec<HeldPosition> {
 /// Daily bars, ascending, with the source that answered. FMP first over `from`..`to`;
 /// Yahoo (`yahoo_range`, e.g. "3mo") when FMP is absent, fails or returns nothing.
 pub(crate) async fn load_daily_bars(
+    eq: Option<&Equibles>,
     fmp: Option<&FmpClient>,
     yahoo: &YahooClient,
     symbol: &str,
@@ -594,12 +604,12 @@ pub(crate) async fn load_daily_bars(
     to: &str,
     yahoo_range: &str,
 ) -> (&'static str, Vec<CloseBar>) {
-    if let Some(fmp) = fmp {
-        let fetched = fmp.get_daily_closes(symbol, from, to).await;
-        if let Some(bars) = ok_or_warn("FMP daily closes", symbol, fetched).filter(|b| !b.is_empty()) {
-            info!("ride report: {} closes from FMP ({} bars)", symbol, bars.len());
-            let bars = bars.into_iter().map(|b| CloseBar { date: b.date, close: b.close, volume: b.volume }).collect();
-            return ("fmp", bars);
+    if eq.is_some() || fmp.is_some() {
+        let fetched = market_data::daily_closes(eq, fmp, symbol, from, to).await;
+        if let Some(sourced) = ok_or_warn("daily closes", symbol, fetched).filter(|s| !s.data.is_empty()) {
+            info!("ride report: {} closes from {} ({} bars)", symbol, sourced.source.as_str(), sourced.data.len());
+            let bars = sourced.data.into_iter().map(|b| CloseBar { date: b.date, close: b.close, volume: b.volume }).collect();
+            return (sourced.source.as_str(), bars);
         }
     }
     let fetched = yahoo.get_historical(symbol, "1d", yahoo_range).await;
@@ -650,6 +660,7 @@ struct ReportContext<'a> {
     open_orders: Vec<Order>,
     /// False when the open-orders read failed, so an empty list proves nothing.
     open_orders_known: bool,
+    equibles: Option<Equibles>,
     fmp: Option<FmpClient>,
     yahoo: YahooClient,
     /// Fill history, fetched at most once and only if some position needs it.
@@ -684,7 +695,7 @@ impl ReportContext<'_> {
     }
 
     async fn closes(&self, symbol: &str) -> Vec<f64> {
-        load_closes(self.fmp.as_ref(), &self.yahoo, symbol, self.today).await
+        load_closes(self.equibles.as_ref(), self.fmp.as_ref(), &self.yahoo, symbol, self.today).await
     }
 
     async fn target(&self, symbol: &str) -> Option<TargetPick> {
@@ -820,6 +831,7 @@ pub async fn build_ride_report(state: &AppState) -> RideReport {
     let open_orders_known = open_orders_result.is_some();
     let open_orders = open_orders_result.map(|r| r.orders).unwrap_or_default();
     let fmp = ok_or_warn("FMP client", "account", CopilotService::get_fmp_client(state));
+    let equibles = ok_or_warn("Equibles", "account", Equibles::from_state(state)).flatten();
 
     let mut ctx = ReportContext {
         state,
@@ -827,6 +839,7 @@ pub async fn build_ride_report(state: &AppState) -> RideReport {
         today: now.date_naive(),
         open_orders,
         open_orders_known,
+        equibles,
         fmp,
         yahoo: YahooClient::new((*state.http_client).clone()),
         fills: None,

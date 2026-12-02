@@ -1047,9 +1047,11 @@ impl ScenarioComparisonService {
         let today = Utc::now().with_timezone(&New_York).date_naive();
         let from = today - Duration::days(METRICS_WINDOW_DAYS);
         let tradable: Vec<String> = symbols.iter().filter(|s| !symbol_is_stranded(s)).cloned().collect();
-        let closes = match fmp.as_ref() {
-            Some(fmp) => fetch_closes(fmp, &tradable, from, today).await,
-            None => Err(AppError::Provider("FMP API key not configured".to_string())),
+        let equibles = crate::services::equibles_service::Equibles::from_state(state).ok().flatten();
+        let closes = if equibles.is_some() || fmp.is_some() {
+            fetch_closes(equibles.as_ref(), fmp.as_ref(), &tradable, from, today).await
+        } else {
+            Err(AppError::Provider("No Equibles or FMP API key configured".to_string()))
         };
         let metrics = build_metrics(&holdings_of(&original_positions), &holdings_of(&recommended_positions), closes);
         let mut metrics_movement = metrics_movement_from(&metrics, &original.name, &recommended.name, today);
@@ -1176,7 +1178,8 @@ impl ScenarioComparisonService {
         let yahoo = YahooClient::new((*state.http_client).clone());
         let fmp = CopilotService::get_fmp_client(state).ok();
         let today = Utc::now().with_timezone(&New_York).date_naive();
-        let market = load_client_market_data(fmp.as_ref(), &yahoo, symbols, today).await;
+        let equibles = crate::services::equibles_service::Equibles::from_state(state).ok().flatten();
+        let market = load_client_market_data(equibles.as_ref(), fmp.as_ref(), &yahoo, symbols, today).await;
         // A symbol held in both keeps the original's cost, the basis the change was judged on.
         let mut out = HashMap::new();
         for p in longs {

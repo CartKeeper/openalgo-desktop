@@ -378,7 +378,7 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_congressional_trades".to_string(),
-            description: "Get recent stock trades by U.S. Congress members (Senators and House Representatives). Shows what stocks politicians are buying and selling, including transaction amounts, dates, and asset descriptions. Uses Financial Modeling Prep data.".to_string(),
+            description: "Get stock trades disclosed by U.S. Congress members (Senators and House Representatives): what politicians are buying and selling, with amount ranges, dates and assets. Give `symbol` for every member's trades in one stock, `name` for one member's trades (Equibles, with FMP as backup), or neither for the latest filings in a chamber (FMP).".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -390,6 +390,10 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "name": {
                         "type": "string",
                         "description": "Optional: filter by politician name (e.g., 'Pelosi', 'Tuberville'). If omitted, returns latest trades."
+                    },
+                    "symbol": {
+                        "type": "string",
+                        "description": "Optional: only trades in this stock (e.g., 'NVDA'), across both chambers"
                     },
                     "limit": {
                         "type": "integer",

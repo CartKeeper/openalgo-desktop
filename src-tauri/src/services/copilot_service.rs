@@ -14,6 +14,8 @@ use crate::providers::fred::FredClient;
 use crate::providers::yahoo::YahooClient;
 use crate::providers::types::{ScenarioPosition, ScreenerFilters};
 use crate::services::ride_report::{client_ride, load_client_market_data};
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data::{self, Chamber};
 use crate::state::AppState;
 use chrono::{Datelike, Timelike, Utc, Weekday};
 use chrono_tz::America::New_York;
@@ -668,27 +670,38 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let chamber = input["chamber"]
             .as_str()
             .ok_or_else(|| AppError::Validation("chamber is required ('senate' or 'house')".to_string()))?;
-        let name = input["name"].as_str();
+        let name = input["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+        let symbol = input["symbol"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let limit = (input["limit"].as_i64().unwrap_or(25) as i32).min(25);
-
-        let fmp = Self::get_fmp_client(state)?;
-
-        let trades = match (chamber, name) {
-            ("senate", Some(n)) => fmp.get_senate_trades_by_name(n).await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
-            ("senate", None) => fmp.get_senate_trades(0, limit).await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
-            ("house", Some(n)) => fmp.get_house_trades_by_name(n).await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
-            ("house", None) => fmp.get_house_trades(0, limit).await
-                .map_err(|e| AppError::Provider(e.to_string()))?,
-            _ => return Err(AppError::Validation(format!(
-                "Invalid chamber: {}. Must be 'senate' or 'house'", chamber
+        let chamber = match chamber {
+            "senate" => Chamber::Senate,
+            "house" => Chamber::House,
+            other => return Err(AppError::Validation(format!(
+                "Invalid chamber: {}. Must be 'senate' or 'house'", other
             ))),
         };
+        let equibles = Equibles::from_state(state)?;
 
-        Ok(serde_json::to_value(&trades)
-            .map_err(|e| AppError::Serialization(e))?)
+        let (trades, source) = if let Some(symbol) = symbol {
+            let s = market_data::congress_trades_by_ticker(equibles.as_ref(), symbol, limit).await
+                .map_err(|e| AppError::Provider(e.to_string()))?;
+            (s.data, s.source.as_str())
+        } else if let Some(name) = name {
+            let fmp = Self::get_fmp_client(state).ok();
+            let s = market_data::congress_trades_by_member(equibles.as_ref(), fmp.as_ref(), name, chamber).await
+                .map_err(|e| AppError::Provider(e.to_string()))?;
+            (s.data, s.source.as_str())
+        } else {
+            let fmp = Self::get_fmp_client(state)?;
+            let latest = match chamber {
+                Chamber::Senate => fmp.get_senate_trades(0, limit).await,
+                Chamber::House => fmp.get_house_trades(0, limit).await,
+            }
+            .map_err(|e| AppError::Provider(e.to_string()))?;
+            (latest, "fmp")
+        };
+        let trades: Vec<_> = trades.into_iter().take(limit.max(1) as usize).collect();
+        Ok(serde_json::json!({ "source": source, "trades": trades }))
     }
 
     // ---------- New FMP tool implementations ----------
@@ -735,11 +748,12 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             .ok_or_else(|| AppError::Validation("symbol is required".to_string()))?;
         let limit = input["limit"].as_i64().unwrap_or(30) as i32;
 
-        let fmp = Self::get_fmp_client(state)?;
-        let trades = fmp.get_insider_trading(symbol, limit).await
+        let equibles = Equibles::from_state(state)?;
+        let fmp = Self::get_fmp_client(state).ok();
+        let sourced = market_data::insider_trades(equibles.as_ref(), fmp.as_ref(), symbol, limit).await
             .map_err(|e| AppError::Provider(e.to_string()))?;
 
-        Ok(serde_json::to_value(&trades).map_err(|e| AppError::Serialization(e))?)
+        Ok(serde_json::json!({ "source": sourced.source.as_str(), "trades": sourced.data }))
     }
 
     async fn tool_get_market_calendar(
@@ -791,18 +805,20 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let data_type = input["data_type"].as_str()
             .ok_or_else(|| AppError::Validation("data_type is required".to_string()))?;
 
-        let fmp = Self::get_fmp_client(state)?;
+        let fmp = Self::get_fmp_client(state);
 
         match data_type {
             "info" => {
-                let data = fmp.get_etf_info(symbol).await
+                let data = fmp?.get_etf_info(symbol).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
                 Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
             }
             "holdings" => {
-                let data = fmp.get_etf_holdings(symbol).await
+                let equibles = Equibles::from_state(state)?;
+                let sourced = market_data::etf_holdings(equibles.as_ref(), fmp.ok().as_ref(), symbol).await
                     .map_err(|e| AppError::Provider(e.to_string()))?;
-                Ok(serde_json::to_value(&data).map_err(|e| AppError::Serialization(e))?)
+                let (holdings, as_of) = sourced.data;
+                Ok(serde_json::json!({ "source": sourced.source.as_str(), "as_of": as_of, "holdings": holdings }))
             }
             _ => Err(AppError::Validation(format!(
                 "Invalid data_type: {}. Must be 'info' or 'holdings'", data_type
@@ -1197,7 +1213,8 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
-        let market = load_client_market_data(fmp.as_ref(), &yahoo, long_symbols, today).await;
+        let equibles = crate::services::equibles_service::Equibles::from_state(state).ok().flatten();
+        let market = load_client_market_data(equibles.as_ref(), fmp.as_ref(), &yahoo, long_symbols, today).await;
 
         // Build enriched position data
         let mut total_value = 0.0f64;
@@ -1431,9 +1448,10 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let from = (today - chrono::Duration::days(lookback_days)).format("%Y-%m-%d").to_string();
         let to = today.format("%Y-%m-%d").to_string();
         let fmp = Self::get_fmp_client(state).ok();
+        let equibles = crate::services::equibles_service::Equibles::from_state(state).ok().flatten();
         let yahoo = YahooClient::new((*state.http_client).clone());
         let (source, bars) =
-            load_daily_bars(fmp.as_ref(), &yahoo, symbol, &from, &to, range).await;
+            load_daily_bars(equibles.as_ref(), fmp.as_ref(), &yahoo, symbol, &from, &to, range).await;
 
         let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
         let (high_30d, low_30d) = if closes.len() >= 30 {

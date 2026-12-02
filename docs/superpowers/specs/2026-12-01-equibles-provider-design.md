@@ -78,7 +78,15 @@ Date: 2026-12-01 · Status: approved 2026-12-01 — FMP first for the three mult
 
 - One symbol's full Fundamentals view ≈ 18 Equibles requests (statements 3 × 5 periods, plus profile and multiples) vs ≈ 5 on FMP. Cached until the next filing, so the cost is once per symbol per quarter. About 5 new symbols a day before FMP takes over.
 - A first "Run full analysis" on a 20-holding client ≈ 60–80 requests; repeat runs mostly hit the cache.
-- **Decided:** FMP first for the income, balance-sheet and cash-flow statements; Equibles answers them only when FMP fails. Everything else is Equibles first.
+- **Decided:** FMP first for the income, balance-sheet and cash-flow statements; Equibles answers them only when FMP fails.
+
+## Phase 3 split by quality (decided 2026-12-02)
+
+Fixtures showed Equibles has fewer fields than FMP for several data types (its profile has no market cap, price, beta, CEO, employees or logo; its economic calendar no actual/estimate/previous; its earnings calendar no EPS; ETF info no expense ratio; transcripts need extra paged requests). Jason chose:
+
+- **Equibles first, FMP backup** (as good or better): daily prices, insider trades, congress trades by stock or member, IPO calendar, ETF holdings.
+- **FMP first, Equibles backup** (Equibles has fewer fields): company profile, key metrics and ratios, economic calendar, earnings calendar, earnings transcripts, ETF info, index lists, screener, the three statements, **analyst estimates** (moved here after the full fixture showed Equibles has only the next two fiscal years and two quarters, where the Analyst page asks FMP for 12 annual periods; by the rule Jason chose, fewer periods means FMP first).
+- **FMP only:** news, price targets, dividend and split calendars, sector performance, market movers, ESG, the latest-congress-trades feed (Equibles needs a stock or a member).
 
 ## Phases
 

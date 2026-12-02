@@ -134,6 +134,7 @@ fn classify(status: u16, body: &str, rate: &RateInfo) -> (bool, Result<serde_jso
 }
 
 /// Equibles REST client
+#[derive(Clone)]
 pub struct EquiblesClient {
     client: Client,
     api_key: String,

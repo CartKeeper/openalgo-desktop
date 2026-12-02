@@ -12,7 +12,7 @@ use crate::analytics::allocation::{
 };
 use crate::analytics::lots::{build_lots, LotMethod, LotReport, OpeningPosition, TradeEvent, TradeSide};
 use crate::analytics::returns::{annualize, time_weighted_return, xirr, CashFlow, ValuationPoint};
-use crate::analytics::series::{holdings_value_series, redact_api_key, FmpCloses, FETCH_CONCURRENCY};
+use crate::analytics::series::{holdings_value_series, redact_api_key, MarketCloses, FETCH_CONCURRENCY};
 use crate::error::{AppError, Result};
 use crate::providers::fmp::FmpClient;
 use crate::providers::types::{ClientHolding, ClientTrade, PortfolioPosition, ScenarioPosition};
@@ -359,19 +359,21 @@ impl PortfolioAnalyticsService {
                 warnings: Vec::new(),
             });
         }
-        let fmp = Self::fmp_client(state)?.ok_or_else(|| {
-            AppError::Config(
-                "FMP API key not configured. Add your Financial Modeling Prep key in Settings > Providers to compute performance."
+        let fmp = Self::fmp_client(state)?;
+        let equibles = crate::services::equibles_service::Equibles::from_state(state)?;
+        if fmp.is_none() && equibles.is_none() {
+            return Err(AppError::Config(
+                "No price source configured. Add an Equibles or Financial Modeling Prep key in Data Providers to compute performance."
                     .to_string(),
-            )
-        })?;
+            ));
+        }
         let from = trades
             .iter()
             .map(|trade| trade.date)
             .min()
             .map(|first| first - Duration::days(1))
             .unwrap_or_else(|| as_of - Duration::days(365));
-        let series = holdings_value_series(&trades, &openings, from, as_of, &FmpCloses { client: &fmp }).await?;
+        let series = holdings_value_series(&trades, &openings, from, as_of, &MarketCloses { equibles: equibles.as_ref(), fmp: fmp.as_ref() }).await?;
         let last_close = series.points.last().map(|point| point.date).unwrap_or(as_of);
         let mut warnings = series.warnings;
         warnings.extend(scope_note);

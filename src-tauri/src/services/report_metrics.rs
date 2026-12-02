@@ -16,6 +16,8 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 use crate::error::{AppError, Result};
 use crate::providers::fmp::FmpClient;
 use crate::providers::types::DailyClose;
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data;
 use crate::services::quant_service::{
     annualized_return, annualized_volatility, calmar_ratio, compute_returns, conditional_var,
     max_drawdown, sharpe_ratio, sortino_ratio, value_at_risk,
@@ -386,11 +388,13 @@ pub fn closes_from_daily(rows: Vec<DailyClose>) -> Vec<(NaiveDate, f64)> {
 /// Symbols fetched at once; the FMP client paces the per-minute budget itself.
 const FETCH_CONCURRENCY: usize = 8;
 
-/// Daily closes for every symbol from `from` to `to` inclusive. A symbol whose
-/// fetch fails or returns nothing is simply absent from the map; when every
-/// symbol fails, the provider itself is unavailable and the result is `Err`.
+/// Daily closes for every symbol from `from` to `to` inclusive, Equibles first
+/// and FMP as its backup. A symbol whose fetch fails or returns nothing is
+/// simply absent from the map; when every symbol fails, the providers are
+/// unavailable and the result is `Err`.
 pub async fn fetch_closes(
-    fmp: &FmpClient,
+    eq: Option<&Equibles>,
+    fmp: Option<&FmpClient>,
     symbols: &[String],
     from: NaiveDate,
     to: NaiveDate,
@@ -400,7 +404,7 @@ pub async fn fetch_closes(
         .map(|symbol| {
             let (from, to) = (from.clone(), to.clone());
             async move {
-                let fetched = fmp.get_daily_closes(&symbol, &from, &to).await;
+                let fetched = market_data::daily_closes(eq, fmp, &symbol, &from, &to).await.map(|s| s.data);
                 (symbol, fetched)
             }
         })
