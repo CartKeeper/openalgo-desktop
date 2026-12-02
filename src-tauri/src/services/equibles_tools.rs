@@ -59,12 +59,13 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: EARNINGS_TOOL.to_string(),
-            description: "Earnings-call and SEC-filing intelligence for a US company (Equibles). Datasets: latest_brief (the last earnings call: summary, bullish and bearish points, guidance against what was reported, quotes), call_tone (tone and hedging scores and the call's themes), guidance (what the company guided, with what it later reported), search_filings (passages from the company's filings and call transcripts about `query`), read_filing (passages inside one document, by document_id from search_filings, about `query`). For a raw transcript use get_earnings_transcript.".to_string(),
+            description: "Earnings-call and SEC-filing intelligence for a US company (Equibles). Datasets: latest_brief (the last earnings call: summary, bullish and bearish points, guidance against what was reported, quotes), call_tone (tone and hedging scores and the call's themes), guidance (what the company guided, with what it later reported), search_filings (passages from the company's filings and call transcripts about `query`), read_filing (passages inside one document, by document_id from search_filings or recent_filings, about `query`), recent_filings (the company's latest SEC filings and call transcripts, newest first: form, date, 8-K items, a one-line summary and the document_id; `form` narrows it, e.g. \"8-K\"), press_releases (the company's latest press releases, newest first: date and title). For a raw transcript use get_earnings_transcript.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "symbol": symbol,
-                    "dataset": {"type": "string", "enum": ["latest_brief", "call_tone", "guidance", "search_filings", "read_filing"], "description": "Which data"},
+                    "dataset": {"type": "string", "enum": ["latest_brief", "call_tone", "guidance", "search_filings", "read_filing", "recent_filings", "press_releases"], "description": "Which data"},
+                    "form": {"type": "string", "description": "Only this form, for recent_filings (e.g., \"8-K\", \"10-Q\")"},
                     "query": {"type": "string", "description": "Words to find, for search_filings and read_filing (e.g., \"data center revenue\")"},
                     "document_id": {"type": "string", "description": "Document id from search_filings, for read_filing"},
                     "limit": limit
@@ -174,6 +175,17 @@ pub fn plan(tool: &str, input: &Value) -> Result<(String, Plan)> {
                     vec![("query", text(input, "query")?.to_string()), ("limit", lim(3).to_string())],
                     day,
                 ),
+                "recent_filings" => {
+                    let mut query = vec![("limit", lim(5).to_string())];
+                    if let Some(form) = input["form"].as_str().map(str::trim).filter(|f| !f.is_empty()) {
+                        if !form.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                            return Err(AppError::Validation(format!("not a form type: {}", form)));
+                        }
+                        query.push(("documentType", form.to_string()));
+                    }
+                    req(format!("/stocks/{}/filings", ticker(input)?), query, Duration::hours(6))
+                }
+                "press_releases" => req(format!("/stocks/{}/ir-news", ticker(input)?), vec![("limit", lim(5).to_string())], Duration::hours(6)),
                 "read_filing" => {
                     let id = text(input, "document_id")?;
                     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -214,6 +226,18 @@ pub fn plan(tool: &str, input: &Value) -> Result<(String, Plan)> {
 
 fn unknown(tool: &str, dataset: &str) -> AppError {
     AppError::Validation(format!("{} has no dataset \"{}\"", tool, dataset))
+}
+
+/// A filing list names each document `id`, which the trimmer drops as noise;
+/// read_filing needs it, so it is kept as `document_id`.
+fn name_document_ids(body: &mut Value) {
+    if let Some(rows) = body["data"].as_array_mut() {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(id) = row.remove("id") {
+                row.insert("document_id".to_string(), id);
+            }
+        }
+    }
 }
 
 /// Fields that cost bytes and tell the model nothing.
@@ -330,7 +354,10 @@ pub async fn execute(tool: &str, input: &Value, state: &AppState) -> Result<Valu
 async fn run(equibles: &Equibles, dataset: &str, plan: Plan, input: &Value) -> Result<Value> {
     match plan {
         Plan::One(r) => {
-            let fetched = equibles.get(&r.path, &r.query, r.ttl).await.map_err(explain)?;
+            let mut fetched = equibles.get(&r.path, &r.query, r.ttl).await.map_err(explain)?;
+            if dataset == "recent_filings" {
+                name_document_ids(&mut fetched.body);
+            }
             let subject = input["symbol"].as_str().map(str::to_uppercase).unwrap_or_else(|| "market".to_string());
             Ok(answer(dataset, &subject, &fetched, None))
         }
@@ -413,6 +440,12 @@ mod tests {
         let r = one(EVENTS_TOOL, json!({"dataset": "fda_catalysts"}));
         assert_eq!(r.path, "/fda/catalysts");
 
+        let r = one(EARNINGS_TOOL, json!({"symbol": "NVDA", "dataset": "recent_filings", "form": "8-K"}));
+        assert_eq!((r.path.as_str(), r.query.clone(), r.ttl), ("/stocks/NVDA/filings", vec![("limit", "5".to_string()), ("documentType", "8-K".to_string())], Duration::hours(6)));
+
+        let r = one(EARNINGS_TOOL, json!({"symbol": "NVDA", "dataset": "press_releases", "limit": 3}));
+        assert_eq!((r.path.as_str(), r.query.clone()), ("/stocks/NVDA/ir-news", vec![("limit", "3".to_string())]));
+
         assert_eq!(
             plan(OWNERSHIP_TOOL, &json!({"dataset": "congress_member_net_worth", "member_name": "Nancy Pelosi"})).unwrap().1,
             Plan::CongressNetWorth { member_query: "Nancy Pelosi".into(), limit: 6 }
@@ -428,6 +461,7 @@ mod tests {
         assert!(plan(EARNINGS_TOOL, &json!({"symbol": "NVDA", "dataset": "search_filings"})).is_err(), "no query");
         assert!(plan(EARNINGS_TOOL, &json!({"dataset": "read_filing", "document_id": "a/../b", "query": "x"})).is_err());
         assert!(plan(OWNERSHIP_TOOL, &json!({"dataset": "congress_member_net_worth"})).is_err(), "no member");
+        assert!(plan(EARNINGS_TOOL, &json!({"symbol": "NVDA", "dataset": "recent_filings", "form": "8-K&x=1"})).is_err(), "not a form");
     }
 
     #[test]
@@ -438,6 +472,7 @@ mod tests {
             "insider_sentiment", "proposed_sales", "earnings_briefs", "call_insights", "guidance", "filing_search",
             "buyback_programs", "atm_programs", "executive_changes", "executive_compensation",
             "government_contracts", "debt_profile", "fda_catalysts", "congress_net_worth",
+            "recent_filings", "press_releases",
         ] {
             let out = answer("d", "NVDA", &fetched(fixture(name)), None);
             let size = out.to_string().len();
@@ -468,6 +503,22 @@ mod tests {
         let sentiment = answer("insider_sentiment", "NVDA", &fetched(fixture("insider_sentiment")), None);
         assert_eq!(sentiment["data"]["data"][0]["netSharesBoughtPercentOfShares"], -9.9097e-05);
         assert_eq!(sentiment["data"]["data"][0]["score"], 26.44);
+    }
+
+    #[test]
+    fn a_filing_list_keeps_the_ids_read_filing_needs() {
+        let mut body = fixture("recent_filings");
+        name_document_ids(&mut body);
+        let out = answer("recent_filings", "NVDA", &fetched(body), None);
+        let row = &out["data"]["data"][0];
+        assert_eq!(row["document_id"], "9ed9f264-5613-4e4e-90a3-949f0fd981e8");
+        assert_eq!((row["documentTypeName"].as_str(), row["filedDate"].as_str()), (Some("8-K"), Some("2026-11-23")));
+        assert!(row["summary"].as_str().unwrap().starts_with("NVIDIA reinstated Jensen Huang"));
+        assert!(row.get("url").is_none() && row.get("accessionNumber").is_none());
+
+        let pr = answer("press_releases", "NVDA", &fetched(fixture("press_releases")), None);
+        assert_eq!(pr["data"]["data"][0]["title"], "NVIDIA Open Models Advance Frontier for Enterprises and Industries");
+        assert_eq!(pr["data"]["data"][0]["publishedAt"], "2026-12-01T10:00:00Z");
     }
 
     #[test]
