@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AllocationTarget, DriftReport, RebalancePlan } from '@/api/analytics'
 import { AllocationCard } from '@/components/clients/AllocationCard'
+import { providerCommands } from '@/api/tauri-client'
 import { useActionQueueStore } from '@/stores/actionQueueStore'
 
 const mocks = vi.hoisted(() => ({
@@ -185,6 +186,28 @@ describe('AllocationCard', () => {
       ['VOO', 'SELL', 12],
       ['BND', 'BUY', 6],
     ])
+  })
+
+  it('removes a rebalance buy of a symbol not held when the stock rule rejects it', async () => {
+    const check = vi
+      .spyOn(providerCommands, 'checkStockRule')
+      .mockResolvedValue([{ symbol: 'BND', allowed: false, reason: '$27.10 a fund, 200-day average $26.00' }])
+    const user = userEvent.setup()
+    mocks.listTargets.mockResolvedValue([savedTarget])
+    mocks.scenarioDrift.mockResolvedValue(drift)
+    render(<AllocationCard clientId={1} scenarioId={5} symbols={['VOO']} />)
+    await screen.findByRole('table', { name: /drift/i })
+
+    await user.click(screen.getByRole('button', { name: /build rebalance plan/i }))
+    await screen.findByRole('table', { name: /rebalance plan/i })
+    await user.click(screen.getByRole('button', { name: /review plan/i }))
+
+    await waitFor(() => expect(useActionQueueStore.getState().isReviewOpen).toBe(true))
+    const state = useActionQueueStore.getState()
+    expect(check).toHaveBeenCalledWith(['BND'])
+    expect(state.items.map((item) => [item.symbol, item.side])).toEqual([['VOO', 'SELL']])
+    expect(state.fundsNotice).toContain('BND ($27.10 a fund, 200-day average $26.00)')
+    check.mockRestore()
   })
 
   it('refreshes the drift and drops the plan once the review closes', async () => {

@@ -27,12 +27,23 @@ const isBuy = (item: OrderRecommendation) => item.side === 'BUY' && item.role !=
  * When the check can't run, the buys it covers are removed: the rule exists to
  * keep these out, not to wave them through.
  */
-export async function applyStockRule(items: OrderRecommendation[]): Promise<StockRuleResult> {
+export async function applyStockRule(
+  items: OrderRecommendation[],
+  options: {
+    /**
+     * Shares held per symbol, which exempts their buys. Client screens pass the
+     * scenario's holdings; without it, the user's own account is read.
+     */
+    held?: Record<string, number>
+  } = {}
+): Promise<StockRuleResult> {
   const buys = items.filter(isBuy)
   if (buys.length === 0) return { items, notice: null }
 
   // Holdings unknown (null) = treat nothing as held, so the rule still applies.
-  const held = await readHeldLongQty()
+  const held = options.held
+    ? Object.fromEntries(Object.entries(options.held).map(([s, q]) => [s.toUpperCase(), q]))
+    : await readHeldLongQty()
   const covered = buys.filter((b) => !((held?.[b.symbol.toUpperCase()] ?? 0) > 0))
   if (covered.length === 0) return { items, notice: null }
 

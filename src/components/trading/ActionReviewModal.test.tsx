@@ -976,3 +976,19 @@ describe('ActionReviewModal plain-English orders and attached stops', () => {
     )
   })
 })
+
+describe('ActionReviewModal stock rule notice', () => {
+  it('still says what was removed when nothing is left to place', () => {
+    useActionQueueStore.setState({
+      items: [],
+      isReviewOpen: true,
+      isSubmitting: false,
+      lastResults: null,
+      fundsNotice: 'Removed by your stock rule (…): F ($11.79 a share, 200-day average $13.15).',
+    })
+    render(<ActionReviewModal />)
+
+    expect(screen.getByText('No recommendations to review')).toBeInTheDocument()
+    expect(screen.getByText(/F \(\$11\.79 a share, 200-day average \$13\.15\)/)).toBeInTheDocument()
+  })
+})

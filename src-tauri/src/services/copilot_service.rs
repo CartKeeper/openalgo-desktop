@@ -1343,13 +1343,37 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
         let scenario = state.sqlite.get_client_scenario_by_id(scenario_id)?;
         Self::refuse_baseline_apply(scenario.is_baseline)?;
 
+        let new_buys = Self::unheld_buys(trades, &state.sqlite.get_scenario_positions(scenario_id)?);
+        let ruled_out = Self::stock_rule_blocks(&new_buys, state).await;
+        Self::apply_scenario_trade_batch(trades, scenario_id, state, &ruled_out)
+    }
+
+    /// Applies a batch to the scenario. `ruled_out` (uppercase symbol -> reason)
+    /// lists the buys the stock rule removes; they are skipped and reported.
+    fn apply_scenario_trade_batch(
+        trades: &[serde_json::Value],
+        scenario_id: i64,
+        state: &AppState,
+        ruled_out: &std::collections::HashMap<String, String>,
+    ) -> Result<serde_json::Value> {
         let mut applied: Vec<serde_json::Value> = Vec::new();
         // A trade that can't be applied (a sell past the shares held in a
-        // long-only account, a missing price) is skipped and reported; the
-        // rest of the batch still applies.
+        // long-only account, a missing price, a buy the stock rule removes) is
+        // skipped and reported; the rest of the batch still applies.
         let mut failed: Vec<serde_json::Value> = Vec::new();
 
         for trade in trades {
+            let symbol = trade["symbol"].as_str().unwrap_or("").to_uppercase();
+            let is_buy = trade["side"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("buy"));
+            if let Some(reason) = ruled_out.get(&symbol).filter(|_| is_buy) {
+                failed.push(serde_json::json!({
+                    "symbol": symbol,
+                    "side": trade["side"],
+                    "quantity": trade["quantity"],
+                    "reason": format!("Removed by the user's stock rule: {reason}"),
+                }));
+                continue;
+            }
             match Self::apply_one_scenario_trade(trade, scenario_id, state) {
                 Ok(done) => applied.push(done),
                 Err(e) => failed.push(serde_json::json!({
@@ -1385,6 +1409,44 @@ The account currently has ${cash:.2} in available cash. Before recommending ANY 
             "updated_position_count": updated_positions.len(),
             "cash_after": state.sqlite.get_client_scenario_by_id(scenario_id)?.cash,
         }))
+    }
+
+    /// Symbols (uppercase, once each) the batch buys that the scenario doesn't
+    /// hold long: the buys the stock rule covers.
+    fn unheld_buys(trades: &[serde_json::Value], positions: &[ScenarioPosition]) -> Vec<String> {
+        let held: std::collections::HashSet<String> = positions
+            .iter()
+            .filter(|p| p.quantity > 0.0 && !p.side.eq_ignore_ascii_case("short"))
+            .map(|p| p.symbol.to_uppercase())
+            .collect();
+        let mut buys: Vec<String> = Vec::new();
+        for trade in trades {
+            let is_buy = trade["side"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("buy"));
+            let symbol = trade["symbol"].as_str().unwrap_or("").trim().to_uppercase();
+            if is_buy && !symbol.is_empty() && !held.contains(&symbol) && !buys.contains(&symbol) {
+                buys.push(symbol);
+            }
+        }
+        buys
+    }
+
+    /// The stock rule's verdicts for `symbols`: symbol -> reason for each one
+    /// it removes (one it couldn't check is removed too).
+    async fn stock_rule_blocks(
+        symbols: &[String],
+        state: &AppState,
+    ) -> std::collections::HashMap<String, String> {
+        if symbols.is_empty() {
+            return Default::default();
+        }
+        let yahoo = YahooClient::new((*state.http_client).clone());
+        let fmp = Self::get_fmp_client(state).ok();
+        crate::services::stock_rule::check(&yahoo, fmp.as_ref(), symbols)
+            .await
+            .into_iter()
+            .filter(|v| !v.allowed)
+            .map(|v| (v.symbol, v.reason.unwrap_or_else(|| "breaks the rule".to_string())))
+            .collect()
     }
 
     /// Apply one trade from an `apply_scenario_trades` batch.
@@ -2028,7 +2090,10 @@ mod apply_scenario_trades_tests {
                 { "symbol": "VOO", "side": "buy", "quantity": 2, "price": 673.01 }
             ]
         });
-        let result = CopilotService::tool_apply_scenario_trades(&input, &state).await.unwrap();
+        // The stock rule is decided before the batch (network); none removed here.
+        let trades = input["trades"].as_array().unwrap();
+        let result =
+            CopilotService::apply_scenario_trade_batch(trades, sid, &state, &Default::default()).unwrap();
 
         assert_eq!(result["trades_applied"], 2);
         assert_eq!(result["trades_skipped"], 1);
@@ -2040,6 +2105,66 @@ mod apply_scenario_trades_tests {
 
         let summary = CopilotService::summarize_tool_result("apply_scenario_trades", &result);
         assert_eq!(summary, "Applied 2 trade(s) to scenario; skipped 1 (AABB)");
+    }
+
+    #[test]
+    fn the_stock_rule_covers_only_buys_of_symbols_not_held() {
+        let pos = |symbol: &str, qty: f64, side: &str| ScenarioPosition {
+            id: None,
+            scenario_id: 1,
+            symbol: symbol.to_string(),
+            exchange: "GENERIC".to_string(),
+            quantity: qty,
+            avg_price: 1.0,
+            side: side.to_string(),
+            notes: None,
+            created_at: None,
+            updated_at: None,
+        };
+        let trades = vec![
+            serde_json::json!({ "symbol": "schd", "side": "buy" }),
+            serde_json::json!({ "symbol": "F", "side": "BUY" }),
+            serde_json::json!({ "symbol": "XYZ", "side": "buy" }),
+            serde_json::json!({ "symbol": "XYZ", "side": "buy" }),
+            serde_json::json!({ "symbol": "KO", "side": "sell" }),
+            serde_json::json!({ "symbol": "TSLA", "side": "buy" }),
+        ];
+        let held = [pos("SCHD", 10.0, "long"), pos("F", 0.0, "long"), pos("TSLA", 5.0, "short")];
+        assert_eq!(CopilotService::unheld_buys(&trades, &held), vec!["F", "XYZ", "TSLA"]);
+    }
+
+    #[tokio::test]
+    async fn a_buy_the_stock_rule_removes_is_skipped_with_its_reason() {
+        let state = crate::state::testing::object();
+        let client = state
+            .sqlite
+            .add_client("Test", None, None, None, None, Some("401k"), None)
+            .unwrap();
+        let sid = state
+            .sqlite
+            .create_client_scenario(client.id.unwrap(), "Copy", None, false)
+            .unwrap()
+            .id
+            .unwrap();
+        let trades = vec![
+            serde_json::json!({ "symbol": "F", "side": "buy", "quantity": 10, "price": 11.79 }),
+            serde_json::json!({ "symbol": "VOO", "side": "buy", "quantity": 1, "price": 673.01 }),
+        ];
+        let ruled_out = std::collections::HashMap::from([(
+            "F".to_string(),
+            "$11.79 a share, 200-day average $13.15".to_string(),
+        )]);
+
+        let result = CopilotService::apply_scenario_trade_batch(&trades, sid, &state, &ruled_out).unwrap();
+
+        assert_eq!(result["trades_applied"], 1);
+        assert_eq!(
+            result["skipped_trades"][0]["reason"],
+            "Removed by the user's stock rule: $11.79 a share, 200-day average $13.15"
+        );
+        let positions = state.sqlite.get_scenario_positions(sid).unwrap();
+        assert!(positions.iter().all(|p| p.symbol != "F"));
+        assert!(positions.iter().any(|p| p.symbol == "VOO"));
     }
 
     #[test]

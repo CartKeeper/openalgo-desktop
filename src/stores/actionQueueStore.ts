@@ -86,7 +86,8 @@ interface ActionQueueStore {
   /** Notice describing any cash-affordability adjustments applied to the current items. */
   fundsNotice: string | null
 
-  setItemsAndOpen: (items: OrderRecommendation[]) => void
+  /** `notice` shows above the orders, e.g. what the stock rule removed. */
+  setItemsAndOpen: (items: OrderRecommendation[], notice?: string | null) => void
   /**
    * Live-account path: reconcile recommendations against the account BEFORE
    * opening review — cap BUYs cumulatively to available cash and cap SELLs/stops
@@ -111,9 +112,9 @@ export const useActionQueueStore = create<ActionQueueStore>()((set, get) => ({
   fundsNotice: null,
 
   // No funds check (e.g. client-scenario flows that don't touch the live account).
-  setItemsAndOpen: (items) => {
+  setItemsAndOpen: (items, notice = null) => {
     removalToken++
-    set({ items, isReviewOpen: true, lastResults: null, fundsNotice: null })
+    set({ items, isReviewOpen: true, lastResults: null, fundsNotice: notice })
   },
 
   setItemsAndOpenWithFundsCheck: async (items) => {

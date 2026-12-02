@@ -1034,7 +1034,7 @@ export function ActionReviewModal({
           )}
         </div>
 
-        {!showResults && fundsNotice && items.length > 0 && (
+        {!showResults && fundsNotice && (
           <div className="shrink-0 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
             <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">
               {fundsNotice}

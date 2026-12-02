@@ -261,6 +261,11 @@ mod tests {
         let p = prompt_rule();
         assert!(p.contains("under $300 million (a micro cap)"));
         assert!(p.contains("priced $50 a share or less, unless its 200-day average price is $100 or more"));
+        // The client full analysis has its own instructions, written out by hand.
+        let staged = crate::services::staged_analysis::stages::SYSTEM_COMMON;
+        assert!(staged.contains("worth under $300 million (a micro cap)"));
+        assert!(staged.contains("$50 a share or less unless its 200-day average price is $100 or more"));
+        assert_eq!((MIN_MARKET_CAP, LOW_PRICE, HIGH_AVERAGE, AVERAGE_DAYS), (300e6, 50.0, 100.0, 200));
     }
 
     /// Live (free, Yahoo only): `cargo test --lib live_stock_rule -- --ignored --nocapture`

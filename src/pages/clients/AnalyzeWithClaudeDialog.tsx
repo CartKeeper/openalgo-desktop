@@ -37,6 +37,7 @@ import { StagedProgress } from '@/components/clients/StagedProgress'
 import { ActionReviewModal } from '@/components/trading/ActionReviewModal'
 import { applyScenarioRecommendations } from '@/lib/applyScenarioRecommendations'
 import { formatRecommendationsAsCsv } from '@/lib/csvRecommendations'
+import { applyStockRule } from '@/lib/stockRule'
 import { filterRecommendationsForAccount } from '@/lib/filterRecommendationsForAccount'
 import { allowedScenarioTrades } from '@/lib/scenarioReview'
 import { useActionQueueStore } from '@/stores/actionQueueStore'
@@ -298,12 +299,15 @@ export default function AnalyzeWithClaudeDialog({
     }
   }
 
-  const handleReviewRecommendations = (messageContent: string) => {
+  const handleReviewRecommendations = async (messageContent: string) => {
     const allowed = allowedScenarioTrades(parseActionsFromMarkdown(messageContent, 'copilot'), {
       accountType,
       longQtyBySymbol,
     })
-    if (allowed.length > 0) setItemsAndOpen(allowed)
+    if (allowed.length === 0) return
+    // The stock rule; symbols the scenario already holds are exempt.
+    const ruled = await applyStockRule(allowed, { held: longQtyBySymbol })
+    setItemsAndOpen(ruled.items, ruled.notice)
   }
 
   const handleApplyToScenario = async (
@@ -425,11 +429,21 @@ export default function AnalyzeWithClaudeDialog({
       toast.error('All recommendations were disallowed for this account type')
       return
     }
+    // The stock rule; symbols the scenario already holds are exempt.
+    const ruled = await applyStockRule(allowed, { held: longQtyBySymbol })
+    if (ruled.items.length === 0) {
+      toast.error(ruled.notice ?? 'No trades left to copy')
+      return
+    }
     try {
-      const csv = formatRecommendationsAsCsv(allowed)
+      const csv = formatRecommendationsAsCsv(ruled.items)
       await navigator.clipboard.writeText(csv)
-      const suffix = dropped.length > 0 ? ` (${dropped.length} dropped)` : ''
-      toast.success(`Copied ${allowed.length} trade${allowed.length !== 1 ? 's' : ''} to clipboard${suffix}`)
+      const removed = dropped.length + (allowed.length - ruled.items.length)
+      const suffix = removed > 0 ? ` (${removed} dropped)` : ''
+      toast.success(
+        `Copied ${ruled.items.length} trade${ruled.items.length !== 1 ? 's' : ''} to clipboard${suffix}`,
+        ruled.notice ? { description: ruled.notice } : undefined
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to copy')
     }

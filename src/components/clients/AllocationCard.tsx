@@ -23,6 +23,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { rebalancePlanToActions } from '@/lib/rebalancePlanToActions'
+import { applyStockRule } from '@/lib/stockRule'
 import { cn, formatQty } from '@/lib/utils'
 import { useActionQueueStore } from '@/stores/actionQueueStore'
 
@@ -198,9 +199,12 @@ export function AllocationCard({ clientId, scenarioId, symbols }: AllocationCard
     }
   }
 
-  const handleReview = () => {
+  const handleReview = async () => {
     if (!plan) return
-    useActionQueueStore.getState().setItemsAndOpen(rebalancePlanToActions(plan))
+    // The stock rule; symbols the scenario already holds are exempt.
+    const held = Object.fromEntries(symbols.map((s) => [s, 1]))
+    const ruled = await applyStockRule(rebalancePlanToActions(plan), { held })
+    useActionQueueStore.getState().setItemsAndOpen(ruled.items, ruled.notice)
   }
 
   const canBuild = saved.length > 0 && !dirty && !isBuilding
