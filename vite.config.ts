@@ -1,4 +1,6 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
+import { configDefaults } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -28,6 +30,11 @@ export default defineConfig({
   },
   // Environment variables starting with TAURI_ are exposed to the frontend
   envPrefix: ['VITE_', 'TAURI_'],
+  test: {
+    // Claude Code worktrees live in .claude/worktrees/ inside this folder. Each is a
+    // checkout of another branch, so their test files are not this checkout's tests.
+    exclude: [...configDefaults.exclude, '.claude/**'],
+  },
   build: {
     outDir: 'dist',
     // Tauri uses Chromium on Windows and WebKit on macOS and Linux
