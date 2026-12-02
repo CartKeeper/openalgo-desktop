@@ -17,16 +17,20 @@ import { reconcileRecommendationsWithAccount } from '@/lib/affordability'
 import { capabilitiesFor } from '@/lib/brokerCapabilities'
 import {
   attachedStopError,
+  attachedTargetError,
   canAttachStop,
   cashLeftSentence,
   describeOrder,
   effectiveOrderLength,
   hasAttachedStop,
+  hasAttachedTarget,
   ORDER_LENGTH_LABELS,
   type OrderLength,
   sendsAttachedStop,
+  sendsAttachedTarget,
   type StopSupport,
   stopLine,
+  targetLine,
 } from '@/lib/orderExplain'
 import { needsLivePrice, priceScenarioItems } from '@/lib/scenarioPricing'
 import { Badge } from '@/components/ui/badge'
@@ -65,9 +69,13 @@ const ORDER_TYPE_LABELS: Record<string, string> = {
 /** How often the market clock is re-read while a gated batch sits in review. */
 const MARKET_CLOCK_POLL_MS = 60_000
 
-/** Price, validity, trailing and attached-stop fields — identical on both placement paths. */
+const toCents = (n: number | undefined) => Math.round((n ?? 0) * 100) / 100
+
+/** Price, validity, trailing and attached stop/sell fields — identical on both placement paths. */
 function orderTerms(item: OrderRecommendation, stopSupport: StopSupport) {
   const isTrailing = item.orderType === 'TRAILING_STOP'
+  const stop = sendsAttachedStop(item, stopSupport)
+  const target = sendsAttachedTarget(item, stopSupport)
   return {
     price: item.orderType === 'MARKET' || isTrailing ? 0 : item.price,
     trigger_price: item.triggerPrice,
@@ -75,9 +83,15 @@ function orderTerms(item: OrderRecommendation, stopSupport: StopSupport) {
     amo: false,
     trail_price: isTrailing ? item.trailPrice : undefined,
     trail_percent: isTrailing ? item.trailPercent : undefined,
-    // A buy and its stop go as one "oto" order: the broker arms the stop once the buy fills.
-    ...(sendsAttachedStop(item, stopSupport)
-      ? { order_class: 'oto', stop_loss_price: Math.round((item.stopLoss ?? 0) * 100) / 100 }
+    // A buy and its exits go as one order: "bracket" with a sell and a stop
+    // (whichever fills first cancels the other), "oto" with just one. The
+    // broker arms them once the buy fills.
+    ...(stop || target
+      ? {
+          order_class: stop && target ? 'bracket' : 'oto',
+          ...(target ? { take_profit_price: toCents(item.takeProfit) } : {}),
+          ...(stop ? { stop_loss_price: toCents(item.stopLoss) } : {}),
+        }
       : {}),
   }
 }
@@ -226,9 +240,12 @@ function RecommendationCard({
   const stopSent = live ? sendsAttachedStop(item, live.stopSupport) : false
   const stopError = stopSent ? attachedStopError(item) : null
   const stopText = live ? stopLine(item, live.stopSupport, live.groupProtected) : null
-  // Trailing stops are always GTC; a buy sent with its stop must stay GTC so the stop outlives today.
+  const targetSent = live ? sendsAttachedTarget(item, live.stopSupport) : false
+  const targetError = targetSent ? attachedTargetError(item) : null
+  const targetText = live ? targetLine(item, live.stopSupport) : null
+  // Trailing stops are always GTC; a buy sent with its stop or sell must stay GTC so they outlive today.
   const lengthLocked =
-    !!live && (item.orderType === 'TRAILING_STOP' || stopSent || !live.gtcAllowed)
+    !!live && (item.orderType === 'TRAILING_STOP' || stopSent || targetSent || !live.gtcAllowed)
 
   return (
     <div className="rounded-lg border p-3 space-y-2">
@@ -311,6 +328,42 @@ function RecommendationCard({
       {stopError && (
         <p className="text-xs font-semibold leading-[1.4] text-red-600 dark:text-red-400">
           {stopError}
+        </p>
+      )}
+
+      {targetText && (
+        <div className="flex items-start justify-between gap-2">
+          <p data-testid="target-line" className="text-xs text-muted-foreground leading-relaxed">
+            {targetText}
+          </p>
+          {hasAttachedTarget(item) ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0 text-xs"
+              onClick={() => onUpdate(item.id, { takeProfit: undefined })}
+            >
+              Remove sell
+            </Button>
+          ) : (
+            // targetLine only offers this where the sell would reach the broker.
+            // It starts unpriced: the user types the price, and Place waits for it.
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0 text-xs"
+              onClick={() => onUpdate(item.id, { takeProfit: 0 })}
+            >
+              Add sell
+            </Button>
+          )}
+        </div>
+      )}
+      {targetError && (
+        <p className="text-xs font-semibold leading-[1.4] text-red-600 dark:text-red-400">
+          {targetError}
         </p>
       )}
 
@@ -451,6 +504,22 @@ function RecommendationCard({
               onChange={(e) => onUpdate(item.id, { stopLoss: parseFloat(e.target.value) || 0 })}
               autoFocus={item.stopLoss === 0}
               aria-label={`${item.symbol} stop price`}
+              className="h-8 text-xs tabular-nums"
+            />
+          </div>
+        )}
+        {targetSent && (
+          <div className="space-y-1">
+            <Label className="text-[10px] text-muted-foreground">Sell at</Label>
+            <Input
+              type="number"
+              min={0}
+              step={0.01}
+              // Empty until priced, so a just-added sell doesn't show a misleading 0.
+              value={item.takeProfit ? item.takeProfit : ''}
+              onChange={(e) => onUpdate(item.id, { takeProfit: parseFloat(e.target.value) || 0 })}
+              autoFocus={item.takeProfit === 0}
+              aria-label={`${item.symbol} sell price`}
               className="h-8 text-xs tabular-nums"
             />
           </div>
@@ -869,7 +938,11 @@ export function ActionReviewModal({
   // A stop that would go to the broker with an unusable price blocks Place.
   const hasStopProblem =
     isLivePath &&
-    items.some((i) => sendsAttachedStop(i, stopSupport) && attachedStopError(i) !== null)
+    items.some(
+      (i) =>
+        (sendsAttachedStop(i, stopSupport) && attachedStopError(i) !== null) ||
+        (sendsAttachedTarget(i, stopSupport) && attachedTargetError(i) !== null)
+    )
   const liveCardFor = (item: OrderRecommendation): LiveCardContext | undefined =>
     isLivePath
       ? {

@@ -199,6 +199,9 @@ pub struct ScreenerFilters {
     pub country: Option<String>,
     pub exchange: Option<String>,
     pub is_etf: Option<bool>,
+    /// Some(false) leaves out mutual funds (FMP's screener lists them as non-ETFs).
+    #[serde(default)]
+    pub is_fund: Option<bool>,
     pub limit: Option<i32>,
 }
 

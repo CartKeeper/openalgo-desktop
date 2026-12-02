@@ -649,6 +649,19 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["symbol"]
             }),
         },
+        ToolDefinition {
+            name: "find_ladder_risers".to_string(),
+            description: "The user's ladder search. Checks the 250 largest US-listed companies (no ETFs or funds) with Financial Modeling Prep daily prices and returns the ones that fit the user's ladder: fell at least 15% from its 6-month high, climbed back above its 20-day average within the last 2 weeks and is above it now, and is still at least 10% below that old high. Every pick also passes the user's stock rule. Each pick has its price, the old high (sell_at, the sell point) and its date, the low since then and its date, fell_pct, rise_to_old_high_pct, back_above_20d_on (the day it climbed back above its 20-day average), daily_swing_pct, stop_price, stop_pct and stop_reason, and reward_to_risk. With a budget, each pick also has the whole shares the budget buys (shares), cost, gain_at_sell and loss_at_stop. At most 8 picks, ranked by reward_to_risk. funnel counts how many stocks passed each rule; partial_search true means many stocks couldn't be read. A search is reused for 15 minutes. Use it whenever the user asks for risers, recovering stocks, stocks to ride, or ladder picks.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "budget": {
+                        "type": "number",
+                        "description": "Dollars the user can spend: available_cash from get_my_portfolio."
+                    }
+                }
+            }),
+        },
     ];
     // Equibles: short selling, ownership, earnings & filings intel, corporate events
     tools.extend(crate::services::equibles_tools::tool_definitions());

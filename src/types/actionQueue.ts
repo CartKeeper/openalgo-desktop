@@ -21,6 +21,12 @@ export interface OrderRecommendation {
    * Undefined = no stop attached.
    */
   stopLoss?: number
+  /**
+   * Sell price attached to the same kind of buy: sells all the shares there
+   * once the buy has filled. With a stop too, the three go as one "bracket"
+   * order and whichever exit fills first cancels the other. Undefined = none.
+   */
+  takeProfit?: number
   /** Strategy group id; legs sharing a group are placed and sequenced together */
   group?: string
   /** This leg's job inside its strategy group */

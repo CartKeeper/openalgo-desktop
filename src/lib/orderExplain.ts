@@ -49,14 +49,24 @@ export function sendsAttachedStop(item: OrderRecommendation, stopSupport: StopSu
   return stopSupport === 'sent' && hasAttachedStop(item)
 }
 
+/** A sell price rides on the same kind of buy a stop can. */
+export function hasAttachedTarget(item: OrderRecommendation): boolean {
+  return canAttachStop(item) && item.takeProfit !== undefined
+}
+
+/** True when this order goes to the broker with its sell price attached. */
+export function sendsAttachedTarget(item: OrderRecommendation, stopSupport: StopSupport): boolean {
+  return stopSupport === 'sent' && hasAttachedTarget(item)
+}
+
 /**
  * The order length the broker receives. Trailing stops are always GTC. A buy
- * sent with its stop is GTC too: Alpaca ends an attached stop when its order
- * ends, so a Today-only buy would leave the shares unprotected after the close.
+ * sent with its stop or sell price is GTC too: Alpaca ends the attached orders
+ * when the buy's order ends, so a Today-only buy would drop them at the close.
  */
 export function effectiveOrderLength(item: OrderRecommendation, stopSupport: StopSupport): OrderLength {
   if (item.orderType === 'TRAILING_STOP') return 'GTC'
-  if (sendsAttachedStop(item, stopSupport)) return 'GTC'
+  if (sendsAttachedStop(item, stopSupport) || sendsAttachedTarget(item, stopSupport)) return 'GTC'
   return item.validity === 'GTC' ? 'GTC' : 'DAY'
 }
 
@@ -73,6 +83,26 @@ export function attachedStopError(item: OrderRecommendation): string | null {
     Math.round(stop * 100) > Math.round(item.price * 100) - 1
   ) {
     return `The stop must be below the ${usd(item.price)} buy price.`
+  }
+  return null
+}
+
+const cents = (n: number) => Math.round(n * 100)
+
+/**
+ * Why an attached sell price can't be sent as typed, or null. Alpaca wants it
+ * above the stop; above the buy price is the app's own check, since a sell
+ * below what you pay would fill at a loss the moment the buy fills.
+ */
+export function attachedTargetError(item: OrderRecommendation): string | null {
+  const target = item.takeProfit ?? 0
+  if (!(target > 0)) return 'Enter a sell price above $0.'
+  if (item.orderType === 'LIMIT' && item.price > 0 && cents(target) <= cents(item.price)) {
+    return `The sell price must be above the ${usd(item.price)} buy price.`
+  }
+  const stop = item.stopLoss ?? 0
+  if (hasAttachedStop(item) && stop > 0 && cents(target) <= cents(stop)) {
+    return `The sell price must be above the ${usd(stop)} stop.`
   }
   return null
 }
@@ -168,6 +198,43 @@ export function stopLine(
       return `${priced ? `Stop at ${stop}` : 'The stop'} isn't simulated in paper mode: only the buy is placed.`
     case 'unsupported':
       return `${priced ? `Stop at ${stop}` : 'The stop'} isn't sent: attaching a stop to a buy works with Alpaca only. Set it after the buy fills.`
+  }
+}
+
+/**
+ * Whether a sell price comes with this buy, in plain words. Null where none can
+ * be attached, and where none is attached and none could reach the broker.
+ */
+export function targetLine(item: OrderRecommendation, stopSupport: StopSupport): string | null {
+  if (!canAttachStop(item)) return null
+  if (!hasAttachedTarget(item)) {
+    return stopSupport === 'sent' ? 'No automatic sell: you decide when to take the profit.' : null
+  }
+
+  // A sell just added with "Add sell" has no price until one is typed.
+  const target = item.takeProfit ?? 0
+  const priced = target > 0
+  const sell = usd(target)
+  switch (stopSupport) {
+    case 'sent': {
+      const all = item.quantity === 1 ? 'the share sells' : `all ${item.quantity} shares sell`
+      const when = priced
+        ? `if ${item.symbol} rises to ${sell} after the buy fills`
+        : `type a price in "Sell at". If ${item.symbol} rises to it after the buy fills`
+      const each = priced ? `for no less than ${sell} each` : 'for no less than that price each'
+      const gain =
+        priced && item.orderType === 'LIMIT' && item.price > 0 && target > item.price
+          ? ` That's about ${usdWhole(item.quantity * (target - item.price))} more than you pay.`
+          : ''
+      const lasts = hasAttachedStop(item)
+        ? ' Whichever comes first, this sell or the stop, cancels the other.'
+        : ' With a sell attached, the order lasts until you cancel it. Alpaca cancels orders left open 90 days.'
+      return `Sell: ${when}, ${all} ${each}.${gain}${lasts}`
+    }
+    case 'paper':
+      return `${priced ? `Sell at ${sell}` : 'The sell'} isn't simulated in paper mode: only the buy is placed.`
+    case 'unsupported':
+      return `${priced ? `Sell at ${sell}` : 'The sell'} isn't sent: attaching a sell to a buy works with Alpaca only. Set it after the buy fills.`
   }
 }
 

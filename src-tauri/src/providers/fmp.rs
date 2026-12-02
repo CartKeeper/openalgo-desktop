@@ -816,6 +816,7 @@ impl FmpClient {
         if let Some(ref v) = filters.country { params.push(format!("country={}", v)); }
         if let Some(ref v) = filters.exchange { params.push(format!("exchange={}", v)); }
         if let Some(v) = filters.is_etf { params.push(format!("isEtf={}", v)); }
+        if let Some(v) = filters.is_fund { params.push(format!("isFund={}", v)); }
 
         // Dividend yield is filtered client-side below (FMP has no yield filter),
         // so when a yield minimum is set we fetch a larger pool and truncate to
