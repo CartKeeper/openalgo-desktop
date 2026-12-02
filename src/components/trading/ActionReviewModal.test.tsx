@@ -971,8 +971,8 @@ describe('ActionReviewModal plain-English orders and attached stops', () => {
 
     await user.click(screen.getByRole('button', { name: 'Copy as CSV' }))
     expect(await navigator.clipboard.readText()).toBe(
-      'symbol,exchange,side,quantity,price,stop,rationale\r\n' +
-        'NVDA,NASDAQ,BUY,6,150.50,145.00,"A first, smaller buy now that NVDA is 28% below its high."\r\n'
+      'symbol,exchange,side,quantity,price,stop,sell,rationale\r\n' +
+        'NVDA,NASDAQ,BUY,6,150.50,145.00,,"A first, smaller buy now that NVDA is 28% below its high."\r\n'
     )
   })
 })
@@ -1064,6 +1064,23 @@ describe('ActionReviewModal attached sell (ladder buys)', () => {
       ],
       false
     )
+  })
+
+  it('copies the sell price into the CSV, and drops it once the sell is removed', async () => {
+    // user-event installs its own clipboard; read the copy back from it.
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+    const header = 'symbol,exchange,side,quantity,price,stop,sell,rationale\r\n'
+    const rationale = 'CMI fell 44% from $727.59 and climbed back above its 20-day average on Dec 1.'
+
+    await user.click(screen.getByRole('button', { name: 'Copy as CSV' }))
+    expect(await navigator.clipboard.readText()).toBe(
+      `${header}CMI,NYSE,BUY,1,455.91,425.82,727.59,${rationale}\r\n`
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Remove sell' }))
+    await user.click(screen.getByRole('button', { name: 'Copy as CSV' }))
+    expect(await navigator.clipboard.readText()).toBe(`${header}CMI,NYSE,BUY,1,455.91,425.82,,${rationale}\r\n`)
   })
 
   it('removing the sell sends the buy with just its stop', async () => {
