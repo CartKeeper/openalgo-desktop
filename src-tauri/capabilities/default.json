@@ -10,6 +10,7 @@
     "core:event:allow-emit",
     "core:webview:default",
     "core:webview:allow-internal-toggle-devtools",
+    "core:webview:allow-set-webview-zoom",
     "core:window:default",
     "core:window:allow-close",
     "core:window:allow-show",
