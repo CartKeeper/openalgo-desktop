@@ -117,6 +117,16 @@ export interface PlaceOrderRequest {
   amo?: boolean
   trail_price?: number
   trail_percent?: number
+  /** Dollar-amount (notional) order. When set, a market-day notional order is placed. */
+  notional?: number
+  /** Order class: "simple" (default), "bracket", "oco", "oto". */
+  order_class?: string
+  /** Take-profit limit price (bracket). */
+  take_profit_price?: number
+  /** Stop-loss stop price (bracket). */
+  stop_loss_price?: number
+  /** Optional stop-loss limit price (stop-limit exit). */
+  stop_loss_limit_price?: number
 }
 
 // Convert Quote to QuotesData format
@@ -560,6 +570,10 @@ export const tradingApi = {
           amo: o.amo || false,
           trail_price: o.trail_price,
           trail_percent: o.trail_percent,
+          // A buy's attached stop ("oto"): without these the stop would be dropped.
+          order_class: o.order_class,
+          stop_loss_price: o.stop_loss_price,
+          stop_loss_limit_price: o.stop_loss_limit_price,
         })),
         expectedAnalyzeMode
       )

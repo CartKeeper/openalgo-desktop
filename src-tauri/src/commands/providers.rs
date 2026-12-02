@@ -4,6 +4,9 @@ use crate::error::AppError;
 use crate::providers::fmp::FmpClient;
 use crate::providers::fred::FredClient;
 use crate::providers::yahoo::YahooClient;
+use crate::services::equibles_service::Equibles;
+use crate::services::market_data::{self, Chamber};
+use crate::services::fmp_first::{self, Statement, Valuation};
 use crate::providers::types::*;
 use crate::state::AppState;
 use tauri::State;
@@ -34,6 +37,72 @@ pub async fn get_configured_providers(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, AppError> {
     state.sqlite.get_configured_provider_names()
+}
+
+/// Today's Equibles usage for the Data Providers page
+#[derive(Debug, serde::Serialize)]
+pub struct EquiblesUsage {
+    /// An Equibles key is saved.
+    pub configured: bool,
+    /// The UTC day Equibles counts by (`YYYY-MM-DD`).
+    pub day: String,
+    /// Requests the app sent today that Equibles counted.
+    pub requests: i64,
+    /// What Equibles last said was left today (it counts requests made
+    /// elsewhere with the same account too, such as its MCP server).
+    pub remaining: Option<i64>,
+    pub daily_limit: Option<i64>,
+    /// When the count resets (RFC 3339 UTC).
+    pub reset_at: Option<String>,
+    /// Equibles said today's requests are used up; FMP answers until the reset.
+    pub exhausted: bool,
+    /// Lookups FMP answered because Equibles could not.
+    pub fallbacks: i64,
+    /// Lookups answered from the app's cache at no cost.
+    pub cache_hits: i64,
+}
+
+#[tauri::command]
+pub async fn get_equibles_usage(state: State<'_, AppState>) -> Result<EquiblesUsage, AppError> {
+    use crate::services::equibles_service::{usage_today, PROVIDER};
+    let configured = state.sqlite.get_provider_key(PROVIDER, &state.security)?.is_some();
+    let u = usage_today(&state.sqlite, state.clock.as_ref())?;
+    Ok(EquiblesUsage {
+        configured,
+        day: u.day,
+        requests: u.requests,
+        remaining: u.remaining,
+        daily_limit: u.daily_limit,
+        reset_at: u.reset_at,
+        exhausted: u.exhausted,
+        fallbacks: u.fallbacks,
+        cache_hits: u.cache_hits,
+    })
+}
+
+/// Equibles facts about one symbol for the Fundamentals AI analysis prompt.
+#[derive(Debug, serde::Serialize)]
+pub struct EquiblesContext {
+    /// Short interest, insider sentiment, the last earnings call's brief and
+    /// buybacks, one sentence each.
+    pub lines: Vec<String>,
+    /// The oldest fetch behind the lines (RFC 3339 UTC).
+    pub fetched_at: Option<String>,
+}
+
+/// `None` without an Equibles key or when Equibles has nothing for the symbol.
+/// Up to four Equibles requests the first time, none while cached.
+#[tauri::command]
+pub async fn get_equibles_context(
+    state: State<'_, AppState>,
+    symbol: String,
+) -> Result<Option<EquiblesContext>, AppError> {
+    use crate::services::equibles_context::{symbol_facts, Fetch};
+    let Some(equibles) = Equibles::from_state(&state)? else {
+        return Ok(None);
+    };
+    let facts = symbol_facts(&equibles, &symbol, true, Fetch::Network).await;
+    Ok((!facts.lines.is_empty()).then_some(EquiblesContext { lines: facts.lines, fetched_at: facts.fetched_at }))
 }
 
 /// Check if a specific provider has an API key configured
@@ -99,6 +168,26 @@ pub async fn get_yahoo_historical(
     Ok(client.get_historical(&symbol, &interval, &range).await?)
 }
 
+/// Jason's stock rule for buys the AI suggested: one verdict per symbol
+/// (micro caps, and $50-or-less names whose 200-day average is under $100,
+/// are not allowed). See `services::stock_rule`.
+#[tauri::command]
+pub async fn check_stock_rule(
+    state: State<'_, AppState>,
+    symbols: Vec<String>,
+) -> Result<Vec<crate::services::stock_rule::StockRuleVerdict>, AppError> {
+    let yahoo = YahooClient::new((*state.http_client).clone());
+    let (_, fmp) = equibles_and_fmp(&state)?;
+    let mut unique: Vec<String> = Vec::new();
+    for s in symbols {
+        let s = s.trim().to_uppercase();
+        if !s.is_empty() && !unique.contains(&s) {
+            unique.push(s);
+        }
+    }
+    Ok(crate::services::stock_rule::check(&yahoo, fmp.as_ref(), &unique).await)
+}
+
 // ========== FMP (requires API key) ==========
 
 /// Helper to get FMP client with API key
@@ -110,14 +199,37 @@ async fn get_fmp_client(state: &State<'_, AppState>) -> Result<FmpClient, AppErr
     Ok(FmpClient::new((*state.http_client).clone(), api_key))
 }
 
+/// Equibles and FMP, each only when its key is saved, for data read
+/// Equibles first with FMP as its backup (`services::market_data`).
+fn equibles_and_fmp(state: &State<'_, AppState>) -> Result<(Option<Equibles>, Option<FmpClient>), AppError> {
+    let equibles = Equibles::from_state(state)?;
+    let fmp = state
+        .sqlite
+        .get_provider_key("fmp", &state.security)?
+        .filter(|k| !k.trim().is_empty())
+        .map(|k| FmpClient::new((*state.http_client).clone(), k));
+    Ok((equibles, fmp))
+}
+
+/// Both providers for data read FMP first with Equibles as its backup
+/// (`services::fmp_first`). With neither key saved, the error is the one
+/// these commands always gave.
+fn any_fundamentals_source(state: &State<'_, AppState>) -> Result<(Option<Equibles>, Option<FmpClient>), AppError> {
+    let (equibles, fmp) = equibles_and_fmp(state)?;
+    if equibles.is_none() && fmp.is_none() {
+        return Err(AppError::Provider("FMP API key not configured".to_string()));
+    }
+    Ok((equibles, fmp))
+}
+
 /// Get company profile from FMP
 #[tauri::command]
 pub async fn get_company_profile(
     state: State<'_, AppState>,
     symbol: String,
 ) -> Result<Option<CompanyProfile>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_company_profile(&symbol).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::company_profile(equibles.as_ref(), fmp.as_ref(), &symbol).await?.data)
 }
 
 /// Get income statements from FMP
@@ -128,8 +240,9 @@ pub async fn get_income_statement(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_income_statement(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::statements(equibles.as_ref(), fmp.as_ref(), Statement::Income, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get balance sheets from FMP
@@ -140,8 +253,9 @@ pub async fn get_balance_sheet(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_balance_sheet(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::statements(equibles.as_ref(), fmp.as_ref(), Statement::Balance, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get cash flow statements from FMP
@@ -152,8 +266,9 @@ pub async fn get_cash_flow(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_cash_flow(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::statements(equibles.as_ref(), fmp.as_ref(), Statement::CashFlow, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get key financial metrics from FMP
@@ -164,8 +279,9 @@ pub async fn get_key_metrics(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_key_metrics(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::valuation(equibles.as_ref(), fmp.as_ref(), Valuation::KeyMetrics, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get financial ratios from FMP (P/E, P/B, margins, dividend yield, etc. —
@@ -177,8 +293,9 @@ pub async fn get_ratios(
     period: String,
     limit: Option<i32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_ratios(&symbol, &period, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    let rows = fmp_first::valuation(equibles.as_ref(), fmp.as_ref(), Valuation::Ratios, &symbol, &period, limit.unwrap_or(4)).await?;
+    Ok(rows.data)
 }
 
 /// Get stock news from FMP
@@ -199,8 +316,8 @@ pub async fn get_analyst_estimates(
     symbol: String,
     limit: Option<i32>,
 ) -> Result<Vec<AnalystEstimate>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_analyst_estimates(&symbol, limit.unwrap_or(4)).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::analyst_estimates(equibles.as_ref(), fmp.as_ref(), &symbol, limit.unwrap_or(4)).await?.data)
 }
 
 /// Get price targets from FMP
@@ -220,8 +337,8 @@ pub async fn get_economic_calendar(
     from_date: String,
     to_date: String,
 ) -> Result<Vec<EconomicEvent>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_economic_calendar(&from_date, &to_date).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::economic_calendar(equibles.as_ref(), fmp.as_ref(), &from_date, &to_date).await?.data)
 }
 
 /// Screen stocks via FMP
@@ -230,8 +347,8 @@ pub async fn screen_stocks(
     state: State<'_, AppState>,
     filters: ScreenerFilters,
 ) -> Result<Vec<ScreenerResult>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.screen_stocks(&filters).await?)
+    let (equibles, fmp) = any_fundamentals_source(&state)?;
+    Ok(fmp_first::screen_stocks(equibles.as_ref(), fmp.as_ref(), &filters).await?.data)
 }
 
 // ========== FMP Congressional Trading ==========
@@ -253,8 +370,9 @@ pub async fn get_senate_trades_by_name(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<CongressionalTrade>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_senate_trades_by_name(&name).await?)
+    let (equibles, fmp) = equibles_and_fmp(&state)?;
+    let sourced = market_data::congress_trades_by_member(equibles.as_ref(), fmp.as_ref(), &name, Chamber::Senate).await?;
+    Ok(sourced.data)
 }
 
 /// Get latest House financial disclosures
@@ -274,8 +392,9 @@ pub async fn get_house_trades_by_name(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<CongressionalTrade>, AppError> {
-    let client = get_fmp_client(&state).await?;
-    Ok(client.get_house_trades_by_name(&name).await?)
+    let (equibles, fmp) = equibles_and_fmp(&state)?;
+    let sourced = market_data::congress_trades_by_member(equibles.as_ref(), fmp.as_ref(), &name, Chamber::House).await?;
+    Ok(sourced.data)
 }
 
 // ========== FRED (requires API key) ==========
