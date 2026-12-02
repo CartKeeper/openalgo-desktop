@@ -43,6 +43,8 @@ const SUGGESTED_PROMPTS = [
   'Compare MSFT and GOOGL fundamentals',
   'Explain the current economic outlook',
   'Screen for high-dividend stocks',
+  // Runs the ladder search (services/ladder.rs) on the user's own cash.
+  'Find ladder picks',
 ]
 
 // ---------- Stock action bar ----------
@@ -260,12 +262,15 @@ function EmptyState({ onPromptClick }: { onPromptClick: (prompt: string) => void
         quotes, financials, news, and more.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-lg">
-        {SUGGESTED_PROMPTS.map((prompt) => (
+        {SUGGESTED_PROMPTS.map((prompt, i) => (
           <button
             key={prompt}
             type="button"
             onClick={() => onPromptClick(prompt)}
-            className="text-left px-4 py-3 rounded-[12px] border bg-card hover:bg-accent/50 transition-colors duration-150 cursor-pointer"
+            className={`text-left px-4 py-3 rounded-[12px] border bg-card hover:bg-accent/50 transition-colors duration-150 cursor-pointer${
+              // An odd last button spans both columns instead of sitting alone.
+              i === SUGGESTED_PROMPTS.length - 1 && SUGGESTED_PROMPTS.length % 2 === 1 ? ' sm:col-span-2' : ''
+            }`}
           >
             <p className="text-[14px] leading-[1.5]">{prompt}</p>
           </button>

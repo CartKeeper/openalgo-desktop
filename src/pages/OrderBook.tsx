@@ -2,6 +2,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Hourglass,
   Loader2,
   Pencil,
   RefreshCw,
@@ -61,16 +62,17 @@ function formatCurrency(value: number): string {
   }).format(value)
 }
 
-function formatTime(timestamp: string): string {
-  try {
-    return new Date(timestamp).toLocaleTimeString('en-IN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
-  } catch {
-    return timestamp
-  }
+/** e.g. "2:37:35 PM", in Eastern time whatever the computer's clock is set to. */
+export function formatTime(timestamp: string): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return timestamp
+  return date.toLocaleTimeString('en-US', {
+    timeZone: 'America/New_York',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  })
 }
 
 const statusConfig: Record<string, { icon: typeof CheckCircle2; color: string; label: string }> = {
@@ -78,6 +80,8 @@ const statusConfig: Record<string, { icon: typeof CheckCircle2; color: string; l
   rejected: { icon: XCircle, color: 'text-red-500', label: 'rejected' },
   cancelled: { icon: XCircle, color: 'text-gray-500', label: 'cancelled' },
   open: { icon: Clock, color: 'text-blue-500', label: 'open' },
+  // A bracket's sell and stop: they switch on once the buy fills.
+  held: { icon: Hourglass, color: 'text-muted-foreground', label: 'waiting for buy' },
 }
 
 export default function OrderBook() {
@@ -532,9 +536,10 @@ export default function OrderBook() {
                     <TableHead className="w-[100px] text-right">Trigger</TableHead>
                     <TableHead className="w-[80px]">Type</TableHead>
                     <TableHead className="w-[70px]">Product</TableHead>
-                    <TableHead className="w-[140px]">Order ID</TableHead>
+                    {/* Takes whatever width the other columns leave, so the table fits. */}
+                    <TableHead>Order ID</TableHead>
                     <TableHead className="w-[100px]">Status</TableHead>
-                    <TableHead className="w-[100px]">Time</TableHead>
+                    <TableHead className="w-[100px]">Time (ET)</TableHead>
                     <TableHead className="w-[60px]">Cancel</TableHead>
                     <TableHead className="w-[60px]">Modify</TableHead>
                   </TableRow>
@@ -543,6 +548,11 @@ export default function OrderBook() {
                   {filteredOrders.map((order, index) => {
                     const status = statusConfig[order.order_status] || statusConfig.open
                     const StatusIcon = status.icon
+                    // Only a buy's exits are held by this app; a held buy would wait on a sell.
+                    const statusLabel =
+                      order.order_status === 'held' && order.action === 'BUY'
+                        ? 'waiting for sell'
+                        : status.label
                     const canCancel = order.order_status === 'open'
 
                     return (
@@ -591,11 +601,16 @@ export default function OrderBook() {
                         <TableCell>
                           <Badge variant="outline">{order.product}</Badge>
                         </TableCell>
-                        <TableCell className="font-mono text-xs">{order.orderid}</TableCell>
+                        {/* max-w-0 + w-full: the ID shrinks to the space left and ends in "…"; hover shows it whole. */}
+                        <TableCell className="font-mono text-xs w-full max-w-0">
+                          <span className="block truncate" title={order.orderid}>
+                            {order.orderid}
+                          </span>
+                        </TableCell>
                         <TableCell>
                           <div className={cn('flex items-center gap-1', status.color)}>
                             <StatusIcon className="h-4 w-4" />
-                            <span className="text-sm">{status.label}</span>
+                            <span className="text-sm">{statusLabel}</span>
                           </div>
                         </TableCell>
                         <TableCell className="text-sm text-muted-foreground">

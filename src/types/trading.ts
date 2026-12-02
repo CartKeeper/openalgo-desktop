@@ -19,7 +19,7 @@ export interface Order {
   pricetype: 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
   product: 'MIS' | 'NRML' | 'CNC'
   orderid: string
-  order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending'
+  order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending' | 'held'
   timestamp: string
 }
 
