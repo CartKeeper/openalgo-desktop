@@ -124,36 +124,7 @@ impl YahooClient {
             .json()
             .await?;
 
-        let result = &resp["chart"]["result"][0];
-        let timestamps = result["timestamp"].as_array()
-            .ok_or_else(|| ProviderError::Parse("No timestamp data".to_string()))?;
-        let indicators = &result["indicators"]["quote"][0];
-
-        let opens = indicators["open"].as_array();
-        let highs = indicators["high"].as_array();
-        let lows = indicators["low"].as_array();
-        let closes = indicators["close"].as_array();
-        let volumes = indicators["volume"].as_array();
-
-        let mut bars = Vec::new();
-        for (i, ts) in timestamps.iter().enumerate() {
-            let timestamp = ts.as_i64().unwrap_or(0);
-            let dt = chrono::DateTime::from_timestamp(timestamp, 0)
-                .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
-                .unwrap_or_default();
-
-            let open = opens.and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let high = highs.and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let low = lows.and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let close = closes.and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let volume = volumes.and_then(|a| a.get(i)).and_then(|v| v.as_i64()).unwrap_or(0);
-
-            if open > 0.0 {
-                bars.push((dt, open, high, low, close, volume));
-            }
-        }
-
-        Ok(bars)
+        parse_chart_bars(&resp)
     }
 
     /// Best-effort analyst target mean and analyst count. Returns `None` on any
@@ -175,6 +146,58 @@ impl YahooClient {
         let count = fd["numberOfAnalystOpinions"]["raw"].as_i64()?;
         Some((mean, count as i32))
     }
+}
+
+/// OHLCV bars from a v8 chart response, oldest first. A bar Yahoo left a price
+/// out of is dropped, never kept with $0: a $0 close reads as a crash to every
+/// indicator and to callers that take the last close as the current price.
+///
+/// The one exception is the latest bar. Yahoo leaves its close empty (seen during
+/// and after the session) while reporting the price in `meta.regularMarketPrice`.
+/// When that price was stamped at or after the bar opened, it is the bar's close.
+fn parse_chart_bars(
+    resp: &serde_json::Value,
+) -> Result<Vec<(String, f64, f64, f64, f64, i64)>, ProviderError> {
+    let result = &resp["chart"]["result"][0];
+    let timestamps = result["timestamp"].as_array()
+        .ok_or_else(|| ProviderError::Parse("No timestamp data".to_string()))?;
+    let quote = &result["indicators"]["quote"][0];
+    let price_at = |field: &str, i: usize| {
+        quote[field].get(i).and_then(|v| v.as_f64()).filter(|p| *p > 0.0)
+    };
+
+    let meta = &result["meta"];
+    let market_price = meta["regularMarketPrice"].as_f64().filter(|p| *p > 0.0);
+    let market_time = meta["regularMarketTime"].as_i64();
+    let last = timestamps.len().saturating_sub(1);
+
+    let mut bars = Vec::with_capacity(timestamps.len());
+    for (i, ts) in timestamps.iter().enumerate() {
+        let timestamp = ts.as_i64().unwrap_or(0);
+        let (Some(open), Some(high), Some(low)) =
+            (price_at("open", i), price_at("high", i), price_at("low", i))
+        else {
+            continue;
+        };
+        let close = match price_at("close", i) {
+            Some(close) => close,
+            None if i == last && market_time.is_some_and(|t| t >= timestamp) => {
+                match market_price {
+                    Some(price) => price,
+                    None => continue,
+                }
+            }
+            None => continue,
+        };
+        let volume = quote["volume"].get(i).and_then(|v| v.as_i64()).unwrap_or(0);
+        let dt = chrono::DateTime::from_timestamp(timestamp, 0)
+            .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default();
+
+        bars.push((dt, open, high, low, close, volume));
+    }
+
+    Ok(bars)
 }
 
 /// One quote from a v8 chart response. A symbol Yahoo has no price for (delisted,
@@ -258,5 +281,73 @@ mod chart_quote_tests {
     fn no_result_is_an_error() {
         let resp = serde_json::json!({"chart": {"result": null, "error": {"code": "Not Found"}}});
         assert!(parse_chart_quote("ZZZZ", &resp).is_err());
+    }
+}
+
+#[cfg(test)]
+mod chart_bars_tests {
+    use super::*;
+
+    /// Two NVDA daily bars as Yahoo sent them on 2026-12-01: the latest has its
+    /// open, high, low and volume but no close; the price is only in `meta`.
+    fn nvda(close_today: serde_json::Value, market_time: i64) -> serde_json::Value {
+        serde_json::json!({"chart": {"result": [{
+            "meta": {"regularMarketPrice": 156.67, "regularMarketTime": market_time},
+            "timestamp": [1796049000_i64, 1796135400_i64],
+            "indicators": {"quote": [{
+                "open": [147.32, 157.10],
+                "high": [153.47, 159.98],
+                "low": [146.88, 155.57],
+                "close": [152.55, close_today],
+                "volume": [282858200_i64, 232233063_i64]
+            }]}
+        }]}})
+    }
+
+    #[test]
+    fn the_latest_bar_with_no_close_takes_the_market_price_not_zero() {
+        let bars = parse_chart_bars(&nvda(serde_json::Value::Null, 1796158800)).unwrap();
+        assert_eq!(bars.len(), 2);
+        assert_eq!(bars[1].4, 156.67);
+        assert_eq!(bars[1].1, 157.10);
+        assert_eq!(bars[0].4, 152.55);
+    }
+
+    #[test]
+    fn a_close_yahoo_sent_is_kept_as_is() {
+        let bars = parse_chart_bars(&nvda(serde_json::json!(156.40), 1796158800)).unwrap();
+        assert_eq!(bars[1].4, 156.40);
+    }
+
+    #[test]
+    fn a_market_price_from_before_the_latest_bar_is_not_its_close() {
+        // Stamped before the latest bar opened: it belongs to an earlier bar.
+        let bars = parse_chart_bars(&nvda(serde_json::Value::Null, 1796049000)).unwrap();
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].4, 152.55);
+    }
+
+    #[test]
+    fn an_older_bar_missing_a_price_is_dropped_never_zero() {
+        let resp = serde_json::json!({"chart": {"result": [{
+            "meta": {"regularMarketPrice": 101.0, "regularMarketTime": 300_i64},
+            "timestamp": [100_i64, 200_i64, 300_i64],
+            "indicators": {"quote": [{
+                "open": [99.0, 100.0, 101.0],
+                "high": [99.5, null, 101.5],
+                "low": [98.5, 99.0, 100.5],
+                "close": [99.2, null, 101.2],
+                "volume": [10_i64, null, 12_i64]
+            }]}
+        }]}});
+        let bars = parse_chart_bars(&resp).unwrap();
+        assert_eq!(bars.iter().map(|b| b.4).collect::<Vec<_>>(), vec![99.2, 101.2]);
+        assert!(bars.iter().all(|b| b.1 > 0.0 && b.2 > 0.0 && b.3 > 0.0 && b.4 > 0.0));
+    }
+
+    #[test]
+    fn no_timestamps_is_an_error() {
+        let resp = serde_json::json!({"chart": {"result": [{"meta": {}}]}});
+        assert!(parse_chart_bars(&resp).is_err());
     }
 }
