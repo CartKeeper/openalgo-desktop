@@ -836,6 +836,54 @@ export interface HistorifyCatalogItem {
   last_date?: string
 }
 
+/**
+ * The Ladder Watch card's suggestion for one stock (src-tauri
+ * services/ladder.rs `Suggestion`): the stop by the ladder's rule and the old
+ * high as the sell.
+ */
+export interface LadderSuggestion {
+  symbol: string
+  /** The price the stop is set from. */
+  price: number
+  /** True when `price` is the broker's latest trade; false = last close. */
+  price_is_live: boolean
+  old_high: number
+  old_high_date: string
+  fell_pct: number
+  below_old_high_pct: number
+  rise_to_old_high_pct: number
+  back_above_20d_on: string | null
+  /** The old high, when the price is below it. */
+  sell_at: number | null
+  stop_price: number
+  stop_pct: number
+  /** Why the stop sits where it does, in plain words. */
+  stop_reason: string
+  fell_enough: boolean
+  room_left: boolean
+  turned_up: boolean
+  /** What the budget buys at `price`; null without a budget. */
+  sizing: { shares: number; cost: number; gain_at_sell: number; loss_at_stop: number } | null
+  /** The exchange the broker's symbol list gives it; null when it isn't listed. */
+  exchange: string | null
+  /** When the broker's latest trade happened (when `price_is_live`), as the broker sent it. */
+  price_at: string | null
+}
+
+/** One stock on Ladder Watch's own list. */
+export interface LadderWatchItem {
+  id: number
+  symbol: string
+  added_at: string
+}
+
+/** Ladder Watch's own stock list (decided 2026-12-04), separate from the watchlist. */
+export const ladderWatchCommands = {
+  getSymbols: () => tauriInvoke<LadderWatchItem[]>('get_ladder_watch_symbols'),
+  add: (symbol: string) => tauriInvoke<LadderWatchItem>('add_ladder_watch_symbol', { symbol }),
+  remove: (symbol: string) => tauriInvoke<boolean>('remove_ladder_watch_symbol', { symbol }),
+}
+
 /** Equibles facts about one symbol (`get_equibles_context`). */
 /** One symbol checked against the stock rule (src-tauri services/stock_rule.rs). */
 export interface StockRuleVerdict {
@@ -1129,6 +1177,12 @@ export const providerCommands = {
   // The stock rule for AI-suggested buys: one verdict per symbol
   checkStockRule: (symbols: string[]) =>
     tauriInvoke<StockRuleVerdict[]>('check_stock_rule', { symbols }),
+
+  // Ladder Watch's suggested stop and sell for one stock, set from the
+  // broker's latest trade (the last close when that can't be read); `budget`
+  // sizes a ladder buy.
+  getLadderSuggestion: (symbol: string, budget: number | null) =>
+    tauriInvoke<LadderSuggestion>('get_ladder_suggestion', { symbol, budget }),
 
   // FMP (requires API key)
   getCompanyProfile: (symbol: string) =>

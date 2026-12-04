@@ -265,6 +265,7 @@ pub fn run() {
             commands::providers::get_generic_quote,
             commands::providers::search_global_symbols,
             commands::providers::get_yahoo_historical,
+            commands::providers::get_ladder_suggestion,
             commands::providers::get_company_profile,
             commands::providers::get_income_statement,
             commands::providers::get_balance_sheet,
@@ -350,6 +351,9 @@ pub fn run() {
             commands::watchlist::add_watchlist_symbol,
             commands::watchlist::remove_watchlist_symbol,
             commands::watchlist::get_watchlist_symbols,
+            commands::watchlist::add_ladder_watch_symbol,
+            commands::watchlist::remove_ladder_watch_symbol,
+            commands::watchlist::get_ladder_watch_symbols,
             // Alert commands
             commands::alerts::create_alert,
             commands::alerts::get_alerts,

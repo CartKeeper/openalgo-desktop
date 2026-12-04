@@ -6,8 +6,12 @@ import {
   cashLeftSentence,
   describeOrder,
   effectiveOrderLength,
+  isOcoSell,
   isSellStop,
+  ocoLine,
+  ocoStopError,
   sellStopPriceError,
+  sendsOcoStop,
   sendsAttachedStop,
   sendsAttachedTarget,
   stopLine,
@@ -273,5 +277,62 @@ describe('sell stop against the current price', () => {
     expect(sellStopPriceError(nvdaStop, { price: 0, at: '' }, now)).toBeNull()
     expect(sellStopPriceError({ ...nvdaStop, triggerPrice: 0 }, preMarket, now)).toBeNull()
     expect(sellStopPriceError({ ...nvdaStop, orderType: 'TRAILING_STOP', trailPercent: 5 }, preMarket, now)).toBeNull()
+  })
+})
+
+describe('limit sell with a stop (one OCO order)', () => {
+  const exit: OrderRecommendation = {
+    id: 'x1',
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    side: 'SELL',
+    quantity: 7,
+    orderType: 'LIMIT',
+    product: 'CNC',
+    price: 239.24,
+    stopLoss: 121.47,
+    rationale: '',
+    source: 'ladder-watch',
+  }
+
+  it('is only an ungrouped limit sell carrying a stop', () => {
+    expect(isOcoSell(exit)).toBe(true)
+    expect(isOcoSell({ ...exit, stopLoss: undefined })).toBe(false)
+    expect(isOcoSell({ ...exit, orderType: 'MARKET' })).toBe(false)
+    expect(isOcoSell({ ...exit, side: 'BUY' })).toBe(false)
+    expect(isOcoSell({ ...exit, group: 'g1' })).toBe(false)
+    expect(isSellStop(exit)).toBe(true)
+  })
+
+  it('goes to the broker with its stop only where stops are sent, and then until cancelled', () => {
+    expect(sendsOcoStop(exit, 'sent')).toBe(true)
+    expect(sendsOcoStop(exit, 'paper')).toBe(false)
+    expect(effectiveOrderLength({ ...exit, validity: 'DAY' }, 'sent')).toBe('GTC')
+    expect(effectiveOrderLength({ ...exit, validity: 'DAY' }, 'paper')).toBe('DAY')
+  })
+
+  it('wants the stop priced and at least a cent below the sell', () => {
+    expect(ocoStopError(exit)).toBeNull()
+    expect(ocoStopError({ ...exit, stopLoss: 0 })).toBe('Enter a stop price above $0.')
+    expect(ocoStopError({ ...exit, stopLoss: 239.24 })).toBe('The stop must be below the $239.24 sell price.')
+    expect(ocoStopError({ ...exit, stopLoss: 239.23 })).toBeNull()
+  })
+
+  it('checks its stop against the current price', () => {
+    expect(sellStopPriceError({ ...exit, stopLoss: 141 }, { price: 139.46, at: '' })).toBe(
+      'NVDA last traded at $139.46. A sell stop has to be below that, so the broker won\'t take this $141.00 stop. Type a lower price in "Stop at", or remove the stop.'
+    )
+    expect(sellStopPriceError(exit, { price: 139.46, at: '' })).toBeNull()
+  })
+
+  it('says what the stop does, or why it is not sent', () => {
+    expect(ocoLine(exit, 'sent')).toBe(
+      'Stop: if NVDA falls to $121.47 first, all 7 shares sell at the next available price instead. Whichever comes first, this sell or the stop, cancels the other. It lasts until you cancel it; Alpaca cancels orders left open 90 days.'
+    )
+    expect(ocoLine(exit, 'paper')).toBe("Stop at $121.47 isn't simulated in paper mode: only the sell is placed.")
+    expect(ocoLine(exit, 'unsupported')).toBe(
+      "Stop at $121.47 isn't sent: a stop paired with a sell works with Alpaca only."
+    )
+    expect(ocoLine({ ...exit, stopLoss: undefined }, 'sent')).toBeNull()
   })
 })

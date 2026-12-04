@@ -24,13 +24,17 @@ import {
   effectiveOrderLength,
   hasAttachedStop,
   hasAttachedTarget,
+  isOcoSell,
   isSellStop,
   type LastTrade,
+  ocoLine,
+  ocoStopError,
   ORDER_LENGTH_LABELS,
   type OrderLength,
   sellStopPriceError,
   sendsAttachedStop,
   sendsAttachedTarget,
+  sendsOcoStop,
   type StopSupport,
   stopLine,
   targetLine,
@@ -79,6 +83,7 @@ function orderTerms(item: OrderRecommendation, stopSupport: StopSupport) {
   const isTrailing = item.orderType === 'TRAILING_STOP'
   const stop = sendsAttachedStop(item, stopSupport)
   const target = sendsAttachedTarget(item, stopSupport)
+  const oco = sendsOcoStop(item, stopSupport)
   return {
     price: item.orderType === 'MARKET' || isTrailing ? 0 : item.price,
     trigger_price: item.triggerPrice,
@@ -94,6 +99,15 @@ function orderTerms(item: OrderRecommendation, stopSupport: StopSupport) {
           order_class: stop && target ? 'bracket' : 'oto',
           ...(target ? { take_profit_price: toCents(item.takeProfit) } : {}),
           ...(stop ? { stop_loss_price: toCents(item.stopLoss) } : {}),
+        }
+      : {}),
+    // A limit sell of owned shares with a stop goes as one "oco" order: the
+    // sell at its limit or the stop, whichever fills first cancels the other.
+    ...(oco
+      ? {
+          order_class: 'oco',
+          take_profit_price: toCents(item.price),
+          stop_loss_price: toCents(item.stopLoss),
         }
       : {}),
   }
@@ -265,9 +279,12 @@ function RecommendationCard({
 }) {
   const typeLabel = ORDER_TYPE_LABELS[item.orderType] || item.orderType
   const length: OrderLength | null = live ? effectiveOrderLength(item, live.stopSupport) : null
-  const stopSent = live ? sendsAttachedStop(item, live.stopSupport) : false
-  const stopError = stopSent ? attachedStopError(item) : null
-  const stopText = live ? stopLine(item, live.stopSupport, live.groupProtected) : null
+  const ocoSent = live ? sendsOcoStop(item, live.stopSupport) : false
+  const stopSent = (live ? sendsAttachedStop(item, live.stopSupport) : false) || ocoSent
+  const stopError = ocoSent ? ocoStopError(item) : stopSent ? attachedStopError(item) : null
+  const stopText = live
+    ? (stopLine(item, live.stopSupport, live.groupProtected) ?? ocoLine(item, live.stopSupport))
+    : null
   const targetSent = live ? sendsAttachedTarget(item, live.stopSupport) : false
   const targetError = targetSent ? attachedTargetError(item) : null
   const targetText = live ? targetLine(item, live.stopSupport) : null
@@ -326,7 +343,7 @@ function RecommendationCard({
           <p data-testid="stop-line" className="text-xs text-muted-foreground leading-relaxed">
             {stopText}
           </p>
-          {hasAttachedStop(item) ? (
+          {hasAttachedStop(item) || isOcoSell(item) ? (
             <Button
               type="button"
               variant="ghost"
@@ -922,6 +939,7 @@ export function ActionReviewModal({
         const refused = [
           ...new Set(
             items
+              .filter((i) => !(isOcoSell(i) && !sendsOcoStop(i, stopSupport)))
               .filter((i) => sellStopPriceError(i, fresh[i.symbol.toUpperCase()]) !== null)
               .map((i) => i.symbol.toUpperCase())
           ),
@@ -1034,6 +1052,8 @@ export function ActionReviewModal({
   // null when it couldn't be read.
   const lastTradeFor = (item: OrderRecommendation): LastTrade | null | undefined => {
     if (!isSellStop(item) || stopTrades === null) return undefined
+    // A sell's paired stop that won't reach the broker (paper mode) isn't checked.
+    if (isOcoSell(item) && !sendsOcoStop(item, stopSupport)) return undefined
     if (stopTrades === 'failed') return null
     return stopTrades[item.symbol.toUpperCase()] ?? null
   }
@@ -1044,6 +1064,7 @@ export function ActionReviewModal({
       (i) =>
         (sendsAttachedStop(i, stopSupport) && attachedStopError(i) !== null) ||
         (sendsAttachedTarget(i, stopSupport) && attachedTargetError(i) !== null) ||
+        (sendsOcoStop(i, stopSupport) && ocoStopError(i) !== null) ||
         sellStopPriceError(i, lastTradeFor(i)) !== null
     )
   const liveCardFor = (item: OrderRecommendation): LiveCardContext | undefined =>

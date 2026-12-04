@@ -19,6 +19,7 @@ import { OpenOrdersCard } from '@/components/dashboard/OpenOrdersCard'
 import { PortfolioChartCard } from '@/components/dashboard/PortfolioChartCard'
 import { RecentTradesCard } from '@/components/dashboard/RecentTradesCard'
 import { WatchlistCard } from '@/components/dashboard/WatchlistCard'
+import { ActionReviewModal } from '@/components/trading/ActionReviewModal'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -366,8 +367,10 @@ export default function Dashboard() {
       {/* Portfolio value + equity curve (Alpaca portfolio-history) */}
       <MemoPortfolioChartCard />
 
-      {/* One stock's price with its open order lines and what was paid */}
+      {/* One stock's price with its open order lines and what was paid, plus a
+          suggested stop and sell; its buttons open Review Recommendations. */}
       <MemoLadderWatchCard positions={positions} />
+      <ActionReviewModal />
 
       {/* Portfolio Metrics (USD). P&L / market value come from live positions;
           cash / collateral / margin come from the broker funds endpoint. */}

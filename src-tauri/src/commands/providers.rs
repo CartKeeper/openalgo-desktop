@@ -188,6 +188,51 @@ pub async fn check_stock_rule(
     Ok(crate::services::stock_rule::check(&yahoo, fmp.as_ref(), &unique).await)
 }
 
+/// The Dashboard Ladder Watch card's suggestion for one stock (decided
+/// 2026-12-04): a stop by the ladder's rule and the old high as the sell, set
+/// from the broker's latest trade (the last close when that can't be read).
+/// `budget` sizes a ladder buy for a stock not owned. See
+/// `services::ladder::suggest`.
+#[tauri::command]
+pub async fn get_ladder_suggestion(
+    state: State<'_, AppState>,
+    symbol: String,
+    budget: Option<f64>,
+) -> Result<crate::services::ladder::Suggestion, AppError> {
+    let symbol = symbol.trim().to_uppercase();
+    // The broker's symbol list, matched exactly: the same list orders resolve against.
+    let exchange = state
+        .symbol_cache
+        .iter()
+        .find(|e| e.value().symbol.eq_ignore_ascii_case(&symbol))
+        .map(|e| e.value().exchange.clone());
+    let trade = latest_trade(&state, &symbol, exchange.as_deref()).await;
+    let fmp = get_fmp_client(&state).await?;
+    let mut suggestion =
+        crate::services::ladder::suggest(&fmp, &symbol, trade.as_ref().map(|t| t.0), budget).await?;
+    suggestion.exchange = exchange;
+    if suggestion.price_is_live {
+        suggestion.price_at = trade.map(|t| t.1).filter(|at| !at.is_empty());
+    }
+    Ok(suggestion)
+}
+
+/// The broker's latest trade for one stock (price, time); None when signed
+/// out, the quote fails, or there's no trade.
+async fn latest_trade(state: &State<'_, AppState>, symbol: &str, exchange: Option<&str>) -> Option<(f64, String)> {
+    let session = state.get_broker_session()?;
+    let broker = state.brokers.get(&session.broker_id)?;
+    let request = vec![crate::brokers::types::QuoteSymbol {
+        exchange: exchange.unwrap_or_default().to_string(),
+        symbol: symbol.to_string(),
+    }];
+    let quotes = broker.get_quote(&session.auth_token, request).await.ok()?;
+    quotes
+        .into_iter()
+        .find(|q| q.symbol.eq_ignore_ascii_case(symbol) && q.ltp > 0.0)
+        .map(|q| (q.ltp, q.timestamp))
+}
+
 // ========== FMP (requires API key) ==========
 
 /// Helper to get FMP client with API key

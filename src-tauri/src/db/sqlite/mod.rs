@@ -21,6 +21,7 @@ mod portfolio;
 mod ride;
 mod reports;
 mod watchlist;
+mod ladder_watch;
 pub mod alerts;
 mod clients;
 mod client_scenarios;
@@ -1258,6 +1259,23 @@ impl SqliteDb {
     pub fn get_watchlist_symbols(&self) -> Result<Vec<WatchlistItem>> {
         let conn = self.conn.lock();
         watchlist::get_symbols(&conn)
+    }
+
+    // ========== Ladder Watch Methods ==========
+
+    pub fn add_ladder_watch_symbol(&self, symbol: &str) -> Result<WatchlistItem> {
+        let conn = self.conn.lock();
+        ladder_watch::add_symbol(&conn, symbol)
+    }
+
+    pub fn remove_ladder_watch_symbol(&self, symbol: &str) -> Result<bool> {
+        let conn = self.conn.lock();
+        ladder_watch::remove_symbol(&conn, symbol)
+    }
+
+    pub fn get_ladder_watch_symbols(&self) -> Result<Vec<WatchlistItem>> {
+        let conn = self.conn.lock();
+        ladder_watch::get_symbols(&conn)
     }
 
     // ========== Alert Methods ==========
