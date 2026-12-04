@@ -1173,3 +1173,89 @@ describe('ActionReviewModal attached sell (ladder buys)', () => {
     expect(orders[0]).not.toHaveProperty('take_profit_price')
   })
 })
+
+describe('ActionReviewModal sell stop against the current price', () => {
+  // This morning's order: a stop on 7 NVDA at $141 while NVDA traded at $139.46.
+  const nvdaStop: OrderRecommendation = {
+    id: 's1',
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    side: 'SELL',
+    quantity: 7,
+    orderType: 'SL-M',
+    product: 'CNC',
+    price: 0,
+    triggerPrice: 141,
+    rationale: 'Protect the NVDA shares.',
+    source: 'copilot',
+  }
+  const trade = (ltp: number) => [
+    { symbol: 'NVDA', exchange: 'US', ltp, timestamp: new Date().toISOString() },
+  ]
+  const refused =
+    /^NVDA last traded at \$139\.46 \(\d{1,2}:\d{2} [AP]M ET\)\. A sell stop has to be below that, so the broker won't take this \$141\.00 stop\. Type a lower price in Trigger, or remove this order\.$/
+
+  beforeEach(() => {
+    mocks.tradingPlaceBasketOrder.mockResolvedValue({
+      status: 'success',
+      data: [{ symbol: 'NVDA', exchange: 'NASDAQ', orderId: 'o-1', success: true, message: 'ok' }],
+    })
+    seed([nvdaStop])
+  })
+
+  it('blocks Place for a stop above the price, and places a lower one', async () => {
+    mocks.getQuote.mockResolvedValue(trade(139.46))
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect((await screen.findByTestId('sell-stop-error')).textContent).toMatch(refused)
+    expect(mocks.getQuote).toHaveBeenCalledWith([{ exchange: 'NASDAQ', symbol: 'NVDA' }])
+    await acknowledge(user)
+    expect(placeButton()).toBeDisabled()
+
+    const trigger = screen.getByDisplayValue('141')
+    await user.clear(trigger)
+    await user.type(trigger, '138')
+    expect(screen.queryByTestId('sell-stop-error')).toBeNull()
+    expect(placeButton()).toBeEnabled()
+
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [expect.objectContaining({ symbol: 'NVDA', action: 'SELL', pricetype: 'SL-M', trigger_price: 138 })],
+      false
+    )
+  })
+
+  it('checks again at Place, and stops if the price fell to the stop meanwhile', async () => {
+    mocks.getQuote.mockResolvedValueOnce(trade(145)).mockResolvedValue(trade(139.46))
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+    await acknowledge(user)
+    await waitFor(() => expect(mocks.getQuote).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('sell-stop-error')).toBeNull()
+
+    await user.click(placeButton())
+    await waitFor(() =>
+      expect(mocks.toast.warning).toHaveBeenCalledWith(
+        'NVDA is now at or below its stop. Review the stop and place again.'
+      )
+    )
+    expect(mocks.tradingPlaceBasketOrder).not.toHaveBeenCalled()
+    expect((await screen.findByTestId('sell-stop-error')).textContent).toMatch(refused)
+    expect(placeButton()).toBeDisabled()
+  })
+
+  it("says the stop wasn't checked when the price can't be read, and still places it", async () => {
+    mocks.getQuote.mockRejectedValue('quote feed down')
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(await screen.findByTestId('sell-stop-unchecked')).toHaveTextContent(
+      "Couldn't read NVDA's current price, so this stop wasn't checked against it."
+    )
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+  })
+})

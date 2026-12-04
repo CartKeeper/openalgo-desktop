@@ -107,6 +107,68 @@ export function attachedTargetError(item: OrderRecommendation): string | null {
   return null
 }
 
+/** A stock's latest trade, as the broker's quote reports it. */
+export interface LastTrade {
+  price: number
+  /** When it traded: the broker's ISO time, or '' when unknown. */
+  at: string
+}
+
+/** A sell stop with a fixed stop price (stop or stop-limit). Trailing stops have none. */
+export function isSellStop(item: OrderRecommendation): boolean {
+  return (
+    item.side === 'SELL' && item.role !== 'cancel' && (item.orderType === 'SL' || item.orderType === 'SL-M')
+  )
+}
+
+const ET_DAY = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+const ET_TIME = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+})
+const ET_DATE = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  month: 'short',
+  day: 'numeric',
+})
+
+/**
+ * " (9:23 AM ET)" for a trade from today, " (Dec 3, 4:59 PM ET)" for an older
+ * one, '' when the time can't be read. Alpaca sends nanoseconds; they're cut to
+ * milliseconds first, since not every browser parses more digits.
+ */
+export function tradedAt(at: string, now: Date = new Date()): string {
+  const when = new Date(at.replace(/(\.\d{3})\d+/, '$1'))
+  if (!at || Number.isNaN(when.getTime())) return ''
+  const time = ET_TIME.format(when)
+  return ET_DAY.format(when) === ET_DAY.format(now)
+    ? ` (${time} ET)`
+    : ` (${ET_DATE.format(when)}, ${time} ET)`
+}
+
+/**
+ * Why a sell stop can't go to the broker at today's price, or null. A sell stop
+ * must sit below where the stock trades now (Alpaca refuses it otherwise: "stop
+ * price must be less than current price"). Null when the price is unknown.
+ */
+export function sellStopPriceError(
+  item: OrderRecommendation,
+  last: LastTrade | null | undefined,
+  now: Date = new Date()
+): string | null {
+  if (!isSellStop(item) || !last || !(last.price > 0)) return null
+  const stop = item.triggerPrice ?? 0
+  if (!(stop > 0) || cents(stop) < cents(last.price)) return null
+  return `${item.symbol} last traded at ${usd(last.price)}${tradedAt(last.at, now)}. A sell stop has to be below that, so the broker won't take this ${usd(stop)} stop. Type a lower price in Trigger, or remove this order.`
+}
+
 /** One or two sentences saying what the order does and how long it lasts. */
 export function describeOrder(item: OrderRecommendation, length: OrderLength): string {
   const { symbol, quantity: qty } = item
