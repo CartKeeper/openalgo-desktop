@@ -60,6 +60,27 @@ export function sendsAttachedTarget(item: OrderRecommendation, stopSupport: Stop
 }
 
 /**
+ * A limit sell of shares already owned with a stop riding along (Ladder Watch,
+ * decided 2026-12-04): Alpaca's one-cancels-other exit. Whichever fills first,
+ * the sell at the limit or the stop, cancels the other. Alpaca won't take two
+ * separate sell orders for the same shares, so the pair must go as one.
+ */
+export function isOcoSell(item: OrderRecommendation): boolean {
+  return (
+    item.side === 'SELL' &&
+    !item.group &&
+    item.role !== 'cancel' &&
+    item.orderType === 'LIMIT' &&
+    item.stopLoss !== undefined
+  )
+}
+
+/** True when this sell goes to the broker with its stop, as one OCO order. */
+export function sendsOcoStop(item: OrderRecommendation, stopSupport: StopSupport): boolean {
+  return stopSupport === 'sent' && isOcoSell(item)
+}
+
+/**
  * The order length the broker receives. Trailing stops are always GTC. A buy
  * sent with its stop or sell price is GTC too: Alpaca ends the attached orders
  * when the buy's order ends, so a Today-only buy would drop them at the close.
@@ -67,6 +88,7 @@ export function sendsAttachedTarget(item: OrderRecommendation, stopSupport: Stop
 export function effectiveOrderLength(item: OrderRecommendation, stopSupport: StopSupport): OrderLength {
   if (item.orderType === 'TRAILING_STOP') return 'GTC'
   if (sendsAttachedStop(item, stopSupport) || sendsAttachedTarget(item, stopSupport)) return 'GTC'
+  if (sendsOcoStop(item, stopSupport)) return 'GTC'
   return item.validity === 'GTC' ? 'GTC' : 'DAY'
 }
 
@@ -107,6 +129,19 @@ export function attachedTargetError(item: OrderRecommendation): string | null {
   return null
 }
 
+/**
+ * Why a sell's stop can't be sent as typed, or null. Alpaca wants the stop at
+ * least $0.01 below the sell's limit price.
+ */
+export function ocoStopError(item: OrderRecommendation): string | null {
+  const stop = item.stopLoss ?? 0
+  if (!(stop > 0)) return 'Enter a stop price above $0.'
+  if (item.price > 0 && cents(stop) > cents(item.price) - 1) {
+    return `The stop must be below the ${usd(item.price)} sell price.`
+  }
+  return null
+}
+
 /** A stock's latest trade, as the broker's quote reports it. */
 export interface LastTrade {
   price: number
@@ -114,11 +149,20 @@ export interface LastTrade {
   at: string
 }
 
-/** A sell stop with a fixed stop price (stop or stop-limit). Trailing stops have none. */
+/**
+ * A sell with a fixed stop price: a stop or stop-limit order, or a limit sell
+ * carrying a stop (OCO). Trailing stops have no fixed price.
+ */
 export function isSellStop(item: OrderRecommendation): boolean {
   return (
-    item.side === 'SELL' && item.role !== 'cancel' && (item.orderType === 'SL' || item.orderType === 'SL-M')
+    (item.side === 'SELL' && item.role !== 'cancel' && (item.orderType === 'SL' || item.orderType === 'SL-M')) ||
+    isOcoSell(item)
   )
+}
+
+/** A sell's stop price: the stop order's trigger, or the stop riding on a limit sell. */
+function sellStopPrice(item: OrderRecommendation): number {
+  return (isOcoSell(item) ? item.stopLoss : item.triggerPrice) ?? 0
 }
 
 const ET_DAY = new Intl.DateTimeFormat('en-US', {
@@ -164,9 +208,12 @@ export function sellStopPriceError(
   now: Date = new Date()
 ): string | null {
   if (!isSellStop(item) || !last || !(last.price > 0)) return null
-  const stop = item.triggerPrice ?? 0
+  const stop = sellStopPrice(item)
   if (!(stop > 0) || cents(stop) < cents(last.price)) return null
-  return `${item.symbol} last traded at ${usd(last.price)}${tradedAt(last.at, now)}. A sell stop has to be below that, so the broker won't take this ${usd(stop)} stop. Type a lower price in Trigger, or remove this order.`
+  const fix = isOcoSell(item)
+    ? 'Type a lower price in "Stop at", or remove the stop.'
+    : 'Type a lower price in Trigger, or remove this order.'
+  return `${item.symbol} last traded at ${usd(last.price)}${tradedAt(last.at, now)}. A sell stop has to be below that, so the broker won't take this ${usd(stop)} stop. ${fix}`
 }
 
 /** One or two sentences saying what the order does and how long it lasts. */
@@ -297,6 +344,30 @@ export function targetLine(item: OrderRecommendation, stopSupport: StopSupport):
       return `${priced ? `Sell at ${sell}` : 'The sell'} isn't simulated in paper mode: only the buy is placed.`
     case 'unsupported':
       return `${priced ? `Sell at ${sell}` : 'The sell'} isn't sent: attaching a sell to a buy works with Alpaca only. Set it after the buy fills.`
+  }
+}
+
+/**
+ * The stop riding on a limit sell of owned shares, in plain words. Null for
+ * anything that isn't one.
+ */
+export function ocoLine(item: OrderRecommendation, stopSupport: StopSupport): string | null {
+  if (!isOcoSell(item)) return null
+  const stop = item.stopLoss ?? 0
+  const priced = stop > 0
+  const price = usd(stop)
+  switch (stopSupport) {
+    case 'sent': {
+      const all = item.quantity === 1 ? 'the share sells' : `all ${item.quantity} shares sell`
+      const when = priced
+        ? `if ${item.symbol} falls to ${price} first`
+        : `type a price in "Stop at". If ${item.symbol} falls to it first`
+      return `Stop: ${when}, ${all} at the next available price instead. Whichever comes first, this sell or the stop, cancels the other. It lasts until you cancel it; Alpaca cancels orders left open 90 days.`
+    }
+    case 'paper':
+      return `${priced ? `Stop at ${price}` : 'The stop'} isn't simulated in paper mode: only the sell is placed.`
+    case 'unsupported':
+      return `${priced ? `Stop at ${price}` : 'The stop'} isn't sent: a stop paired with a sell works with Alpaca only.`
   }
 }
 

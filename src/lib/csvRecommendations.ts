@@ -1,4 +1,4 @@
-import { hasAttachedStop, hasAttachedTarget } from '@/lib/orderExplain'
+import { hasAttachedStop, hasAttachedTarget, isOcoSell } from '@/lib/orderExplain'
 import type { OrderRecommendation } from '@/types/actionQueue'
 
 const HEADER = 'symbol,exchange,side,quantity,price,stop,sell,rationale'
@@ -18,11 +18,12 @@ function escapeCsvField(value: string): string {
 }
 
 /**
- * The stop price for the `stop` column: a buy's attached stop, or a stop
- * order's trigger. Empty when there is none (trailing stops have no fixed price).
+ * The stop price for the `stop` column: a buy's attached stop, the stop paired
+ * with a limit sell, or a stop order's trigger. Empty when there is none
+ * (trailing stops have no fixed price).
  */
 function stopField(item: OrderRecommendation): string {
-  if (hasAttachedStop(item)) return (item.stopLoss ?? 0) > 0 ? (item.stopLoss as number).toFixed(2) : ''
+  if (hasAttachedStop(item) || isOcoSell(item)) return (item.stopLoss ?? 0) > 0 ? (item.stopLoss as number).toFixed(2) : ''
   if ((item.orderType === 'SL' || item.orderType === 'SL-M') && (item.triggerPrice ?? 0) > 0) {
     return (item.triggerPrice as number).toFixed(2)
   }

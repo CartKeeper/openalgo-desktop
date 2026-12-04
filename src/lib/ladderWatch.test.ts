@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest'
+import type { LadderSuggestion } from '@/api/tauri-client'
 import {
   barsToPoints,
+  cleanSymbol,
+  knownExchange,
+  ladderBuyOrder,
   lineFor,
+  missedRules,
+  plainError,
+  planSuggestion,
+  protectOrder,
   rangeWithLines,
+  sharesOwned,
+  stopWhy,
+  suggestedLines,
   type WatchOrder,
   watchLines,
   watchSymbols,
@@ -102,5 +113,187 @@ describe('rangeWithLines', () => {
   it('stretches the price range to show every line', () => {
     const lines = watchLines('CMI', book, [])
     expect(rangeWithLines(440, 460, lines)).toEqual({ minValue: 420.94, maxValue: 727.59 })
+  })
+})
+
+/** NVDA as read live on 2026-12-04: stop $121.47, sell at the Oct 6 high. */
+const nvda = (o: Partial<LadderSuggestion> = {}): LadderSuggestion => ({
+  symbol: 'NVDA',
+  price: 139.46,
+  price_is_live: true,
+  old_high: 239.24,
+  old_high_date: '2026-10-06',
+  fell_pct: 41.7,
+  below_old_high_pct: 41.7,
+  rise_to_old_high_pct: 71.5,
+  back_above_20d_on: '2026-11-28',
+  sell_at: 239.24,
+  stop_price: 121.47,
+  stop_pct: 12.9,
+  stop_reason: '2× its usual daily move of 6.5%',
+  fell_enough: true,
+  room_left: true,
+  turned_up: true,
+  sizing: { shares: 4, cost: 557.84, gain_at_sell: 399.12, loss_at_stop: 71.96 },
+  exchange: 'NASDAQ',
+  price_at: '2026-12-04T14:23:05Z',
+  ...o,
+})
+
+const held = [{ symbol: 'NVDA', exchange: 'NASDAQ', quantity: 7, average_price: 150 }]
+const sellOrder = (o: Partial<WatchOrder>) => order({ symbol: 'NVDA', action: 'SELL', ...o })
+
+describe('planSuggestion', () => {
+  it('suggests both exits for owned shares with no stop and no sell', () => {
+    expect(planSuggestion('NVDA', [], held, nvda())).toEqual({ kind: 'protect', shares: 7, stop: 121.47, sell: 239.24 })
+  })
+
+  it('suggests the stop alone for owned shares at or above the old high', () => {
+    expect(planSuggestion('NVDA', [], held, nvda({ sell_at: null }))).toEqual({
+      kind: 'protect',
+      shares: 7,
+      stop: 121.47,
+      sell: null,
+    })
+  })
+
+  it('suggests only the missing exit when one is already working', () => {
+    const stop = sellOrder({ pricetype: 'SL-M', trigger_price: 130 })
+    const sell = sellOrder({ price: 200 })
+    expect(planSuggestion('NVDA', [stop], held, nvda())).toEqual({ kind: 'missing', stop: null, sell: 239.24 })
+    expect(planSuggestion('NVDA', [sell], held, nvda())).toEqual({ kind: 'missing', stop: 121.47, sell: null })
+  })
+
+  it('suggests nothing when both exits are working, or a stop is working at the old high', () => {
+    const stop = sellOrder({ pricetype: 'SL-M', trigger_price: 130 })
+    const sell = sellOrder({ price: 200 })
+    expect(planSuggestion('NVDA', [stop, sell], held, nvda()).kind).toBe('none')
+    expect(planSuggestion('NVDA', [stop], held, nvda({ sell_at: null })).kind).toBe('none')
+  })
+
+  it('ignores finished orders', () => {
+    const done = sellOrder({ pricetype: 'SL-M', trigger_price: 130, order_status: 'cancelled' })
+    expect(planSuggestion('NVDA', [done], held, nvda()).kind).toBe('protect')
+  })
+
+  it('suggests a ladder buy for a stock not owned, sized by the budget', () => {
+    expect(planSuggestion('NVDA', [], [], nvda())).toEqual({
+      kind: 'ladder-buy',
+      price: 139.46,
+      shares: 4,
+      stop: 121.47,
+      sell: 239.24,
+    })
+    expect(planSuggestion('NVDA', [], [], nvda({ sizing: null }))).toMatchObject({ kind: 'ladder-buy', shares: 0 })
+  })
+
+  it('suggests no ladder buy when a buy is working or there is no climb left', () => {
+    expect(planSuggestion('NVDA', [order({ symbol: 'NVDA', price: 135 })], [], nvda())).toEqual({
+      kind: 'none',
+      why: 'You already have a buy order working on NVDA.',
+    })
+    expect(planSuggestion('NVDA', [], [], nvda({ sell_at: null }))).toEqual({
+      kind: 'none',
+      why: "NVDA is at or above its 6-month high of $239.24, so there's no climb back to ride.",
+    })
+  })
+})
+
+describe('suggestedLines', () => {
+  it('draws the suggested prices, marked as suggestions', () => {
+    expect(suggestedLines({ kind: 'ladder-buy', price: 139.46, shares: 4, stop: 121.47, sell: 239.24 })).toEqual([
+      { kind: 'sell', price: 239.24, label: 'Suggested sell', suggested: true },
+      { kind: 'buy', price: 139.46, label: 'Suggested buy', suggested: true },
+      { kind: 'stop', price: 121.47, label: 'Suggested stop', suggested: true },
+    ])
+    expect(suggestedLines({ kind: 'missing', stop: null, sell: 239.24 })).toEqual([
+      { kind: 'sell', price: 239.24, label: 'Suggested sell', suggested: true },
+    ])
+    expect(suggestedLines({ kind: 'none', why: '' })).toEqual([])
+  })
+})
+
+describe('protectOrder', () => {
+  it('sells the shares at the old high with the stop riding along, until cancelled', () => {
+    const plan = { kind: 'protect' as const, shares: 7, stop: 121.47, sell: 239.24 }
+    expect(protectOrder('nvda', 'NASDAQ', plan, nvda())).toMatchObject({
+      symbol: 'NVDA',
+      exchange: 'NASDAQ',
+      side: 'SELL',
+      quantity: 7,
+      orderType: 'LIMIT',
+      price: 239.24,
+      stopLoss: 121.47,
+      validity: 'GTC',
+      source: 'ladder-watch',
+      rationale:
+        'Sells at $239.24, its 6-month high from Oct 6, or at the $121.47 stop if it falls first. The stop is 12.9% below the latest trade: 2× its usual daily move of 6.5%.',
+    })
+  })
+
+  it('is a stop order alone when there is no sell', () => {
+    const order = protectOrder('NVDA', 'NASDAQ', { kind: 'protect', shares: 7, stop: 121.47, sell: null }, nvda())
+    expect(order).toMatchObject({ side: 'SELL', orderType: 'SL-M', price: 0, triggerPrice: 121.47, quantity: 7 })
+    expect(order.stopLoss).toBeUndefined()
+  })
+})
+
+describe('ladderBuyOrder', () => {
+  it('buys at the price with the old-high sell and the stop attached', () => {
+    const plan = { kind: 'ladder-buy' as const, price: 139.46, shares: 4, stop: 121.47, sell: 239.24 }
+    expect(ladderBuyOrder('NVDA', 'NASDAQ', plan, nvda())).toMatchObject({
+      side: 'BUY',
+      quantity: 4,
+      orderType: 'LIMIT',
+      price: 139.46,
+      stopLoss: 121.47,
+      takeProfit: 239.24,
+      validity: 'GTC',
+      source: 'ladder-watch',
+    })
+  })
+})
+
+describe('suggestion wording', () => {
+  it('says what the stop is set from and why', () => {
+    expect(stopWhy(nvda({ price_is_live: false }))).toBe(
+      'The stop is 12.9% below the last close: 2× its usual daily move of 6.5%.'
+    )
+    // The no-swing reason already says how far below it is.
+    const reason = "3.0% below today's price, the lowest allowed, because its usual daily move couldn't be read"
+    expect(stopWhy(nvda({ stop_reason: reason, stop_pct: 3 }))).toBe(`The stop is ${reason}.`)
+  })
+
+  it('lists the ladder rules a stock misses', () => {
+    expect(missedRules(nvda())).toEqual([])
+    expect(missedRules(nvda({ fell_enough: false, fell_pct: 9.2, room_left: false, below_old_high_pct: 6.1 }))).toEqual([
+      'it fell 9.2% from its high, not 15%',
+      "it's 6.1% below its high, less than 10%",
+    ])
+  })
+
+  it("drops the backend's error prefixes", () => {
+    expect(plainError(new Error('Internal error: Provider error: API error: No recent prices for X.'))).toBe(
+      'No recent prices for X.'
+    )
+    expect(plainError(new Error('Validation error: Type a stock symbol.'))).toBe('Type a stock symbol.')
+    expect(plainError('offline')).toBe('offline')
+  })
+})
+
+describe('shares and symbols', () => {
+  it('counts long shares and finds the exchange from positions or orders', () => {
+    expect(sharesOwned('nvda', [...held, { symbol: 'NVDA', quantity: 3, average_price: 140 }])).toBe(10)
+    expect(sharesOwned('NVDA', [{ symbol: 'NVDA', quantity: -2, average_price: 140 }])).toBe(0)
+    expect(knownExchange('NVDA', [], held)).toBe('NASDAQ')
+    expect(knownExchange('CMI', [order({ exchange: 'NYSE' })], [])).toBe('NYSE')
+    expect(knownExchange('AAPL', [], [])).toBeNull()
+  })
+
+  it('cleans a typed symbol, or turns it down', () => {
+    expect(cleanSymbol(' brk.b ')).toBe('BRK.B')
+    expect(cleanSymbol('msft')).toBe('MSFT')
+    expect(cleanSymbol('12$')).toBeNull()
+    expect(cleanSymbol('')).toBeNull()
   })
 })

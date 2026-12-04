@@ -34,7 +34,7 @@ export interface OrderRecommendation {
   /** For role 'cancel': the broker order id to cancel */
   cancelOrderId?: string
   rationale: string
-  source: 'briefing' | 'copilot' | 'report' | 'research'
+  source: 'briefing' | 'copilot' | 'report' | 'research' | 'ladder-watch'
 }
 
 export interface BasketOrderResult {

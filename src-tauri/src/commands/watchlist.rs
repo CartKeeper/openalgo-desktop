@@ -25,3 +25,32 @@ pub async fn get_watchlist_symbols(
 ) -> Result<Vec<WatchlistItem>, AppError> {
     state.sqlite.get_watchlist_symbols()
 }
+
+// ---- Ladder Watch's own list (2026-12-04), separate from the watchlist ----
+
+#[tauri::command]
+pub async fn add_ladder_watch_symbol(
+    state: State<'_, AppState>,
+    symbol: String,
+) -> Result<WatchlistItem, AppError> {
+    let symbol = symbol.trim().to_uppercase();
+    if symbol.is_empty() {
+        return Err(AppError::Validation("Type a stock symbol.".to_string()));
+    }
+    state.sqlite.add_ladder_watch_symbol(&symbol)
+}
+
+#[tauri::command]
+pub async fn remove_ladder_watch_symbol(
+    state: State<'_, AppState>,
+    symbol: String,
+) -> Result<bool, AppError> {
+    state.sqlite.remove_ladder_watch_symbol(&symbol.trim().to_uppercase())
+}
+
+#[tauri::command]
+pub async fn get_ladder_watch_symbols(
+    state: State<'_, AppState>,
+) -> Result<Vec<WatchlistItem>, AppError> {
+    state.sqlite.get_ladder_watch_symbols()
+}

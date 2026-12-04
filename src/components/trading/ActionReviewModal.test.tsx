@@ -1259,3 +1259,133 @@ describe('ActionReviewModal sell stop against the current price', () => {
     await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
   })
 })
+
+describe('ActionReviewModal limit sell with a stop (Ladder Watch)', () => {
+  // Ladder Watch's suggestion for 7 NVDA already owned: sell at the old high, or at the stop.
+  const nvdaExit: OrderRecommendation = {
+    id: 'x1',
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    side: 'SELL',
+    quantity: 7,
+    orderType: 'LIMIT',
+    product: 'CNC',
+    price: 239.24,
+    stopLoss: 121.47,
+    validity: 'GTC',
+    rationale: 'Sells at $239.24, its 6-month high from Oct 6, or at the $121.47 stop if it falls first.',
+    source: 'ladder-watch',
+  }
+  const plainSell = {
+    symbol: 'NVDA',
+    exchange: 'NASDAQ',
+    action: 'SELL',
+    product: 'CNC',
+    pricetype: 'LIMIT',
+    price: 239.24,
+    quantity: 7,
+    amo: false,
+  }
+  const trade = (ltp: number) => [
+    { symbol: 'NVDA', exchange: 'US', ltp, timestamp: new Date().toISOString() },
+  ]
+
+  beforeEach(() => {
+    useAuthStore.setState({
+      user: { username: 'u', broker: 'alpaca', brokerId: 'alpaca', isLoggedIn: true, loginTime: null },
+    })
+    mocks.getQuote.mockResolvedValue(trade(139.46))
+    mocks.tradingPlaceBasketOrder.mockResolvedValue({
+      status: 'success',
+      data: [{ symbol: 'NVDA', exchange: 'NASDAQ', orderId: 'o-1', success: true, message: 'ok' }],
+    })
+    seed([nvdaExit])
+  })
+
+  afterEach(() => {
+    useAuthStore.setState({ user: null })
+  })
+
+  it('explains the pair and sends it as one OCO order, until cancelled', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(screen.getByTestId('stop-line')).toHaveTextContent(
+      'Stop: if NVDA falls to $121.47 first, all 7 shares sell at the next available price instead. Whichever comes first, this sell or the stop, cancels the other.'
+    )
+    expect(screen.getByRole('spinbutton', { name: 'NVDA stop price' })).toHaveValue(121.47)
+    expect(screen.getByText('Limit · Until I cancel')).toBeInTheDocument()
+    await waitFor(() => expect(mocks.getQuote).toHaveBeenCalledWith([{ exchange: 'NASDAQ', symbol: 'NVDA' }]))
+    expect(screen.queryByTestId('sell-stop-error')).toBeNull()
+
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledWith(
+      [
+        {
+          ...plainSell,
+          validity: 'GTC',
+          order_class: 'oco',
+          take_profit_price: 239.24,
+          stop_loss_price: 121.47,
+        },
+      ],
+      false
+    )
+  })
+
+  it('blocks Place while the stop is not below the sell price', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+    await acknowledge(user)
+
+    const stop = screen.getByRole('spinbutton', { name: 'NVDA stop price' })
+    await user.clear(stop)
+    await user.type(stop, '239.24')
+    expect(screen.getByText('The stop must be below the $239.24 sell price.')).toBeInTheDocument()
+    expect(placeButton()).toBeDisabled()
+  })
+
+  it('blocks a stop at or above the current price, pointing at the Stop at field', async () => {
+    seed([{ ...nvdaExit, stopLoss: 141 }])
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect((await screen.findByTestId('sell-stop-error')).textContent).toMatch(
+      /won't take this \$141\.00 stop\. Type a lower price in "Stop at", or remove the stop\.$/
+    )
+    await acknowledge(user)
+    expect(placeButton()).toBeDisabled()
+  })
+
+  it('removing the stop sends a plain limit sell', async () => {
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    await user.click(screen.getByRole('button', { name: 'Remove stop' }))
+    expect(screen.queryByTestId('stop-line')).toBeNull()
+    await acknowledge(user)
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders[0]).toEqual(expect.objectContaining({ ...plainSell, validity: 'GTC' }))
+    expect(orders[0]).not.toHaveProperty('order_class')
+    expect(orders[0]).not.toHaveProperty('stop_loss_price')
+  })
+
+  it('in paper mode says the stop is not simulated and places only the sell', async () => {
+    mocks.getAnalyzeMode.mockResolvedValue({ analyze_mode: true })
+    const user = userEvent.setup()
+    render(<ActionReviewModal />)
+
+    expect(
+      await screen.findByText("Stop at $121.47 isn't simulated in paper mode: only the sell is placed.")
+    ).toBeInTheDocument()
+    await user.click(placeButton())
+    await waitFor(() => expect(mocks.tradingPlaceBasketOrder).toHaveBeenCalledTimes(1))
+    const [[orders]] = mocks.tradingPlaceBasketOrder.mock.calls
+    expect(orders[0]).not.toHaveProperty('order_class')
+    expect(orders[0]).not.toHaveProperty('stop_loss_price')
+  })
+})

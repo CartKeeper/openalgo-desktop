@@ -1730,6 +1730,38 @@ mod order_body_tests {
         );
     }
 
+    /// Ladder Watch's stop and sell on shares already owned (2026-12-04):
+    /// Alpaca's OCO exit, a limit sell with a stop, whichever fills first
+    /// cancelling the other. Docs: type "limit", order_class "oco",
+    /// take_profit.limit_price, stop_loss.stop_price.
+    #[test]
+    fn oco_exit_sells_at_the_limit_or_the_stop() {
+        let mut r = req(None, 7.0);
+        r.symbol = "NVDA".into();
+        r.side = "SELL".into();
+        r.order_type = "LIMIT".into();
+        r.price = 239.24;
+        r.validity = "GTC".into();
+        r.order_class = Some("oco".into());
+        r.take_profit_price = Some(239.24);
+        r.stop_loss_price = Some(121.47);
+        let body = AlpacaBroker::build_order_body(&r);
+        let s = |k: &str| body.get(k).and_then(|v| v.as_str()).map(String::from);
+        assert_eq!(s("side").as_deref(), Some("sell"));
+        assert_eq!(s("type").as_deref(), Some("limit"));
+        assert_eq!(s("order_class").as_deref(), Some("oco"));
+        assert_eq!(s("time_in_force").as_deref(), Some("gtc"));
+        assert_eq!(s("qty").as_deref(), Some("7"));
+        assert_eq!(
+            body.get("take_profit").and_then(|v| v.get("limit_price")).and_then(|v| v.as_str()),
+            Some("239.24")
+        );
+        assert_eq!(
+            body.get("stop_loss").and_then(|v| v.get("stop_price")).and_then(|v| v.as_str()),
+            Some("121.47")
+        );
+    }
+
     #[test]
     fn notional_order_sends_notional_not_qty() {
         let body = AlpacaBroker::build_order_body(&req(Some(50.0), 0.0));

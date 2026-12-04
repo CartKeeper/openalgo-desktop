@@ -515,6 +515,121 @@ pub async fn find_risers(fmp: &FmpClient, budget: Option<f64>) -> Result<serde_j
     Ok(json)
 }
 
+/// One stock's suggestion for the Dashboard's Ladder Watch card (decided
+/// 2026-12-04): the stop by the same rule as the search, and the old high as
+/// the sell, set from the broker's latest trade when there is one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Suggestion {
+    pub symbol: String,
+    /// The price the stop is set from.
+    pub price: f64,
+    /// True when `price` is the broker's latest trade, false when it is the
+    /// last close in the price history.
+    pub price_is_live: bool,
+    pub old_high: f64,
+    pub old_high_date: String,
+    pub fell_pct: f64,
+    pub below_old_high_pct: f64,
+    pub rise_to_old_high_pct: f64,
+    pub back_above_20d_on: Option<String>,
+    /// The old high, when the price is below it; None at or above it.
+    pub sell_at: Option<f64>,
+    pub stop_price: f64,
+    pub stop_pct: f64,
+    /// Why the stop sits where it does, in plain words.
+    pub stop_reason: String,
+    pub fell_enough: bool,
+    pub room_left: bool,
+    pub turned_up: bool,
+    /// What the budget buys at `price`; None without a budget.
+    pub sizing: Option<Sizing>,
+    /// The exchange the broker's symbol list gives it, for placing an order;
+    /// filled by the command, None when the list doesn't have it.
+    pub exchange: Option<String>,
+    /// When the broker's latest trade (`price` when `price_is_live`) happened,
+    /// as the broker sent it; filled by the command.
+    pub price_at: Option<String>,
+}
+
+/// The reading at a newer price (the broker's latest trade), keeping what the
+/// history decided: the old high, the 20-day average and the usual daily move.
+/// Before the open the history ends at yesterday's close, and a stop set from
+/// it can sit above where the stock trades now (2026-12-04: a $141 stop on
+/// NVDA while it traded at $139.46, which Alpaca refused).
+pub fn at_price(r: &Reading, price: f64, on: &str) -> Reading {
+    if !(price > 0.0) || r.old_high <= 0.0 {
+        return r.clone();
+    }
+    let mut out = r.clone();
+    out.price = round2(price);
+    out.price_date = on.to_string();
+    out.today_change_pct = None;
+    out.below_old_high_pct = round1((r.old_high - price) / r.old_high * 100.0);
+    out.rise_to_old_high_pct = round1((r.old_high - price) / price * 100.0);
+    if price < r.low_since_high {
+        out.low_since_high = round2(price);
+        out.low_date = on.to_string();
+        out.fell_pct = round1((r.old_high - price) / r.old_high * 100.0);
+    }
+    out.above_20d_now = price > r.average_20d;
+    if !out.above_20d_now {
+        out.back_above_20d_on = None;
+    }
+    out
+}
+
+/// The suggestion for a reading. Pure, so it is testable.
+pub fn suggestion(symbol: &str, r: &Reading, price_is_live: bool, budget: Option<f64>) -> Suggestion {
+    let ex = exits(r);
+    let met = rules_met(r);
+    Suggestion {
+        symbol: symbol.to_string(),
+        price: r.price,
+        price_is_live,
+        old_high: r.old_high,
+        old_high_date: r.old_high_date.clone(),
+        fell_pct: r.fell_pct,
+        below_old_high_pct: r.below_old_high_pct,
+        rise_to_old_high_pct: r.rise_to_old_high_pct,
+        back_above_20d_on: r.back_above_20d_on.clone(),
+        sell_at: (ex.sell_at > r.price).then_some(ex.sell_at),
+        stop_price: ex.stop_price,
+        stop_pct: ex.stop_pct,
+        stop_reason: ex.stop_reason.clone(),
+        fell_enough: met.fell_enough,
+        room_left: met.room_left,
+        turned_up: met.turned_up,
+        sizing: budget.filter(|b| *b > 0.0).map(|b| size(r.price, &ex, b)),
+        exchange: None,
+        price_at: None,
+    }
+}
+
+/// The Ladder Watch suggestion for one stock: FMP's price history (the same
+/// the search reads), moved to `live_price` when the caller has one.
+pub async fn suggest(
+    fmp: &FmpClient,
+    symbol: &str,
+    live_price: Option<f64>,
+    budget: Option<f64>,
+) -> Result<Suggestion, ProviderError> {
+    let symbol = symbol.trim().to_uppercase();
+    let today = Utc::now().with_timezone(&New_York).date_naive();
+    let from = (today - chrono::Duration::days(HISTORY_CALENDAR_DAYS)).format("%Y-%m-%d").to_string();
+    let to = today.format("%Y-%m-%d").to_string();
+    let bars = parse_bars(fmp.get_daily_closes(&symbol, &from, &to).await?);
+    // A last price over a week old (halted, delisted) can't be judged.
+    if !bars.last().is_some_and(|b| b.date >= today - chrono::Duration::days(7)) {
+        return Err(ProviderError::ApiError(format!("No recent prices for {symbol}.")));
+    }
+    let reading = read(&bars)
+        .ok_or_else(|| ProviderError::ApiError(format!("Not enough price history for {symbol}.")))?;
+    Ok(match live_price.filter(|p| *p > 0.0) {
+        Some(p) => suggestion(&symbol, &at_price(&reading, p, &to), true, budget),
+        None => suggestion(&symbol, &reading, false, budget),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,6 +640,64 @@ mod tests {
 
     fn bars(closes: &[f64]) -> Vec<Bar> {
         closes.iter().enumerate().map(|(i, &c)| Bar { date: day(i), close: c }).collect()
+    }
+
+    // ---- Ladder Watch suggestions ----
+
+    #[test]
+    fn a_suggestion_sets_the_stop_below_the_price_and_sells_at_the_old_high() {
+        let r = read(&bars(&fell_then_turned(8))).unwrap();
+        let s = suggestion("ABC", &r, false, Some(1000.0));
+        assert_eq!(s.price, 104.0);
+        assert_eq!(s.sell_at, Some(120.0));
+        assert!(s.stop_price < s.price);
+        assert_eq!(s.stop_price, exits(&r).stop_price);
+        assert!(s.fell_enough && s.room_left && s.turned_up);
+        let sizing = s.sizing.expect("a budget sizes the buy");
+        assert_eq!(sizing.shares, 9); // $1,000 / $104
+        assert!(!s.price_is_live);
+        assert!(suggestion("ABC", &r, false, None).sizing.is_none());
+    }
+
+    #[test]
+    fn a_live_price_below_the_last_close_moves_the_stop_under_it() {
+        // Yesterday's close was 104; before the open it trades at 95.
+        let r = read(&bars(&fell_then_turned(8))).unwrap();
+        let from_close = suggestion("ABC", &r, false, None);
+        assert!(from_close.stop_price > 95.0, "a stop from yesterday's close sits above today's price");
+
+        let live = at_price(&r, 95.0, "2026-12-04");
+        let s = suggestion("ABC", &live, true, None);
+        assert_eq!(s.price, 95.0);
+        assert!(s.price_is_live);
+        assert!(s.stop_price < 95.0);
+        assert_eq!(s.rise_to_old_high_pct, 26.3); // 95 -> 120
+        assert_eq!(s.below_old_high_pct, 20.8);
+        // 95 is below the 96 low, so it is the new low, and below the 20-day average.
+        assert_eq!(live.low_since_high, 95.0);
+        assert_eq!(live.low_date, "2026-12-04");
+        assert_eq!(s.fell_pct, 20.8);
+        assert!(!live.above_20d_now);
+        assert!(s.back_above_20d_on.is_none() && !s.turned_up);
+        // The history's own numbers stay put.
+        assert_eq!(live.old_high, r.old_high);
+        assert_eq!(live.average_20d, r.average_20d);
+        assert_eq!(live.daily_swing_pct, r.daily_swing_pct);
+    }
+
+    #[test]
+    fn at_or_above_the_old_high_there_is_no_sell() {
+        let r = read(&bars(&fell_then_turned(8))).unwrap();
+        assert_eq!(suggestion("ABC", &at_price(&r, 120.0, "2026-12-04"), true, None).sell_at, None);
+        assert_eq!(suggestion("ABC", &at_price(&r, 125.0, "2026-12-04"), true, None).sell_at, None);
+        assert_eq!(suggestion("ABC", &at_price(&r, 119.99, "2026-12-04"), true, None).sell_at, Some(120.0));
+    }
+
+    #[test]
+    fn a_missing_live_price_keeps_the_reading() {
+        let r = read(&bars(&fell_then_turned(8))).unwrap();
+        assert_eq!(at_price(&r, 0.0, "2026-12-04"), r);
+        assert_eq!(at_price(&r, f64::NAN, "2026-12-04"), r);
     }
 
     /// Climbs to 120, falls 20% to 96, then turns up: the last `up` closes rise
@@ -771,5 +944,20 @@ mod tests {
         println!("took {:?}", started.elapsed());
         println!("{}", serde_json::to_string_pretty(&json).unwrap());
         assert!(json["funnel"]["checked"].as_u64().unwrap() > 100);
+    }
+
+    /// Ladder Watch suggestions with real FMP prices: NVDA at this morning's
+    /// pre-market $139.46, and CMI from its last close.
+    /// `cargo test --lib live_ladder_suggestion -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_ladder_suggestion() {
+        let fmp = FmpClient::new(reqwest::Client::new(), app_fmp_key());
+        let nvda = suggest(&fmp, "nvda", Some(139.46), Some(1000.0)).await.unwrap();
+        println!("{}", serde_json::to_string_pretty(&nvda).unwrap());
+        assert!(nvda.price_is_live && nvda.stop_price < 139.46);
+        let cmi = suggest(&fmp, "CMI", None, None).await.unwrap();
+        println!("{}", serde_json::to_string_pretty(&cmi).unwrap());
+        assert!(!cmi.price_is_live && cmi.stop_price < cmi.price);
     }
 }

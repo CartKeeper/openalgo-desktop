@@ -113,6 +113,13 @@ describe('formatRecommendationsAsCsv', () => {
     expect(csv).toContain('AMD,NASDAQ,BUY,10,120.00,,,Unpriced\r\n')
   })
 
+  it("puts the stop riding on a limit sell (Ladder Watch's one-order exit) in the stop column", () => {
+    const csv = formatRecommendationsAsCsv([
+      item({ symbol: 'NVDA', side: 'SELL', quantity: 7, orderType: 'LIMIT', price: 239.24, stopLoss: 121.47, rationale: '' }),
+    ])
+    expect(csv).toBe(`${HEADER}\r\nNVDA,NASDAQ,SELL,7,239.24,121.47,,\r\n`)
+  })
+
   it('leaves the sell column empty for a sell order (only a buy carries a sell price)', () => {
     const csv = formatRecommendationsAsCsv([
       item({ symbol: 'KO', side: 'SELL', orderType: 'LIMIT', price: 60, takeProfit: 70, rationale: 'Trim' }),

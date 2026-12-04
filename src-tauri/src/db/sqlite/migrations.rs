@@ -87,6 +87,9 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     //
     // Equibles (2026-12-01): cached provider answers and per-day request counts
     run_migration(conn, "063_provider_cache_and_usage", CREATE_PROVIDER_CACHE_AND_USAGE)?;
+    //
+    // Ladder Watch (2026-12-04): its own stock list, started from the watchlist
+    run_migration(conn, "064_ladder_watch", CREATE_LADDER_WATCH_TABLE)?;
 
     tracing::info!("Database migrations completed");
     Ok(())
@@ -756,6 +759,19 @@ CREATE TABLE user_watchlist (
     added_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_watchlist_symbol ON user_watchlist(symbol);
+"#;
+
+/// Ladder Watch's own stock list (decided 2026-12-04), started from the
+/// watchlist. The watchlist keeps driving the price-move alerts; this list only
+/// decides which stocks the Dashboard's Ladder Watch card charts.
+pub(crate) const CREATE_LADDER_WATCH_TABLE: &str = r#"
+CREATE TABLE ladder_watch (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL UNIQUE,
+    added_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT OR IGNORE INTO ladder_watch (symbol, added_at)
+    SELECT symbol, added_at FROM user_watchlist ORDER BY added_at, id;
 "#;
 
 /// Migration to create clients table
