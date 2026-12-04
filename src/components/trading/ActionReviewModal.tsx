@@ -24,8 +24,11 @@ import {
   effectiveOrderLength,
   hasAttachedStop,
   hasAttachedTarget,
+  isSellStop,
+  type LastTrade,
   ORDER_LENGTH_LABELS,
   type OrderLength,
+  sellStopPriceError,
   sendsAttachedStop,
   sendsAttachedTarget,
   type StopSupport,
@@ -208,6 +211,26 @@ function useMarketGate(enabled: boolean) {
   return { marketClock, recheck }
 }
 
+/**
+ * The latest trade of every sell stop's stock (by upper-cased symbol), from the
+ * broker's quote. A stock the quote leaves out or prices at 0 is missing.
+ */
+async function readSellStopTrades(items: OrderRecommendation[]): Promise<Record<string, LastTrade>> {
+  const stops = items.filter(isSellStop)
+  if (stops.length === 0) return {}
+  const seen = new Set<string>()
+  const requests = stops.flatMap((i) => {
+    const key = i.symbol.toUpperCase()
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [{ exchange: i.exchange, symbol: i.symbol }]
+  })
+  const quotes = await quoteCommands.getQuote(requests)
+  return Object.fromEntries(
+    quotes.filter((q) => q.ltp > 0).map((q) => [q.symbol.toUpperCase(), { price: q.ltp, at: q.timestamp ?? '' }])
+  )
+}
+
 /** Scenario mode, $0 trade: 'loading', the live quote it applies at, or null (no quote). */
 type ScenarioPrice = 'loading' | number | null
 
@@ -218,6 +241,11 @@ interface LiveCardContext {
   gtcAllowed: boolean
   /** A protect leg in this buy's group covers the bought shares. */
   groupProtected: boolean
+  /**
+   * A sell stop's stock: its latest trade, null when it couldn't be read, or
+   * undefined while reading (and for every other order).
+   */
+  lastTrade?: LastTrade | null
 }
 
 function RecommendationCard({
@@ -243,6 +271,7 @@ function RecommendationCard({
   const targetSent = live ? sendsAttachedTarget(item, live.stopSupport) : false
   const targetError = targetSent ? attachedTargetError(item) : null
   const targetText = live ? targetLine(item, live.stopSupport) : null
+  const sellStopError = live ? sellStopPriceError(item, live.lastTrade) : null
   // Trailing stops are always GTC; a buy sent with its stop or sell must stay GTC so they outlive today.
   const lengthLocked =
     !!live && (item.orderType === 'TRAILING_STOP' || stopSent || targetSent || !live.gtcAllowed)
@@ -364,6 +393,20 @@ function RecommendationCard({
       {targetError && (
         <p className="text-xs font-semibold leading-[1.4] text-red-600 dark:text-red-400">
           {targetError}
+        </p>
+      )}
+
+      {sellStopError && (
+        <p
+          data-testid="sell-stop-error"
+          className="text-xs font-semibold leading-[1.4] text-red-600 dark:text-red-400"
+        >
+          {sellStopError}
+        </p>
+      )}
+      {live?.lastTrade === null && isSellStop(item) && (
+        <p data-testid="sell-stop-unchecked" className="text-xs text-muted-foreground leading-relaxed">
+          Couldn't read {item.symbol}'s current price, so this stop wasn't checked against it.
         </p>
       )}
 
@@ -611,6 +654,10 @@ export function ActionReviewModal({
   // Live quotes (by upper-cased symbol) for MARKET liquidating sells, read once on
   // open so the Gate B line can state the expected sell proceeds.
   const [sellQuotes, setSellQuotes] = useState<Record<string, number>>({})
+  // Latest trades for the sell stops' stocks, read when the order-placing modal
+  // opens and again at Place: a sell stop at or above the price is refused by
+  // the broker. null = still reading; 'failed' = couldn't read.
+  const [stopTrades, setStopTrades] = useState<Record<string, LastTrade> | 'failed' | null>(null)
   // Scenario mode: live quotes (by upper-cased symbol) for trades with no price of
   // their own, so a sandbox trade is never recorded at $0. null = still loading.
   const [scenarioQuotes, setScenarioQuotes] = useState<Record<string, number> | null>(null)
@@ -696,6 +743,27 @@ export function ActionReviewModal({
       cancelled = true
     }
   }, [isReviewOpen, onApply])
+
+  // Read the sell stops' prices when the order-placing modal opens, and again
+  // when the set of sell-stop stocks changes (a card switched to a stop).
+  const sellStopKey = [...new Set(items.filter(isSellStop).map((i) => i.symbol.toUpperCase()))]
+    .sort()
+    .join(',')
+  useEffect(() => {
+    if (!isReviewOpen || onApply) return
+    setStopTrades(null) // never carry prices over from a previous review
+    let cancelled = false
+    readSellStopTrades(useActionQueueStore.getState().items)
+      .then((trades) => {
+        if (!cancelled) setStopTrades(trades)
+      })
+      .catch(() => {
+        if (!cancelled) setStopTrades('failed')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isReviewOpen, onApply, sellStopKey])
 
   // Scenario mode: quote every $0 trade once when the modal opens, from the same
   // source the Scenario page prices positions with. On failure those trades stay
@@ -844,6 +912,33 @@ export function ActionReviewModal({
       // final authority and will reject anything unaffordable.
     }
 
+    // Sell stops at SUBMIT time: prices move while the modal sits open, and the
+    // broker refuses a sell stop at or above the current price. Stop here and
+    // show it on the card instead of sending an order that can't be placed.
+    if (items.some(isSellStop)) {
+      try {
+        const fresh = await readSellStopTrades(items)
+        setStopTrades(fresh)
+        const refused = [
+          ...new Set(
+            items
+              .filter((i) => sellStopPriceError(i, fresh[i.symbol.toUpperCase()]) !== null)
+              .map((i) => i.symbol.toUpperCase())
+          ),
+        ]
+        if (refused.length > 0) {
+          setSubmitting(false)
+          const one = refused.length === 1
+          toast.warning(
+            `${refused.join(', ')} ${one ? 'is' : 'are'} now at or below ${one ? 'its' : 'their'} stop. Review the stop and place again.`
+          )
+          return
+        }
+      } catch {
+        // Best-effort, like the funds check: the broker has the final say.
+      }
+    }
+
     try {
       if (useStrategyPath) {
         // Sequenced on the backend: cancel → fund (waits for fills) → buy → protect.
@@ -935,13 +1030,21 @@ export function ActionReviewModal({
   const usd = (n: number) =>
     n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
   const showGateB = isLivePath && !showResults && items.length > 0
+  // A sell stop's latest trade: undefined while reading (and for other orders),
+  // null when it couldn't be read.
+  const lastTradeFor = (item: OrderRecommendation): LastTrade | null | undefined => {
+    if (!isSellStop(item) || stopTrades === null) return undefined
+    if (stopTrades === 'failed') return null
+    return stopTrades[item.symbol.toUpperCase()] ?? null
+  }
   // A stop that would go to the broker with an unusable price blocks Place.
   const hasStopProblem =
     isLivePath &&
     items.some(
       (i) =>
         (sendsAttachedStop(i, stopSupport) && attachedStopError(i) !== null) ||
-        (sendsAttachedTarget(i, stopSupport) && attachedTargetError(i) !== null)
+        (sendsAttachedTarget(i, stopSupport) && attachedTargetError(i) !== null) ||
+        sellStopPriceError(i, lastTradeFor(i)) !== null
     )
   const liveCardFor = (item: OrderRecommendation): LiveCardContext | undefined =>
     isLivePath
@@ -953,6 +1056,7 @@ export function ActionReviewModal({
             items.some(
               (o) => o.group === item.group && o.role === 'protect' && o.symbol === item.symbol
             ),
+          lastTrade: lastTradeFor(item),
         }
       : undefined
   const showMarketClosed =

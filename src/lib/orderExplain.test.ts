@@ -6,10 +6,13 @@ import {
   cashLeftSentence,
   describeOrder,
   effectiveOrderLength,
+  isSellStop,
+  sellStopPriceError,
   sendsAttachedStop,
   sendsAttachedTarget,
   stopLine,
   targetLine,
+  tradedAt,
 } from './orderExplain'
 
 const nvdaBuy: OrderRecommendation = {
@@ -221,5 +224,54 @@ describe('attached sell', () => {
     expect(targetLine(ladder, 'unsupported')).toBe(
       "Sell at $180.00 isn't sent: attaching a sell to a buy works with Alpaca only. Set it after the buy fills."
     )
+  })
+})
+
+describe('sell stop against the current price', () => {
+  // This morning's order: a stop on 7 NVDA at $141 while NVDA traded at $139.46.
+  const nvdaStop: OrderRecommendation = {
+    ...nvdaBuy,
+    id: 's1',
+    side: 'SELL',
+    quantity: 7,
+    orderType: 'SL-M',
+    price: 0,
+    triggerPrice: 141,
+  }
+  const now = new Date('2026-12-04T14:25:00Z') // 9:25 AM ET
+  const preMarket = { price: 139.46, at: '2026-12-04T14:23:01.123456789Z' }
+
+  it('applies to sell stops with a fixed stop price only', () => {
+    expect(isSellStop(nvdaStop)).toBe(true)
+    expect(isSellStop({ ...nvdaStop, orderType: 'SL', price: 140 })).toBe(true)
+    expect(isSellStop({ ...nvdaStop, orderType: 'TRAILING_STOP', trailPercent: 5 })).toBe(false)
+    expect(isSellStop({ ...nvdaStop, side: 'BUY' })).toBe(false)
+    expect(isSellStop({ ...nvdaStop, role: 'cancel' })).toBe(false)
+  })
+
+  it('says when the price traded, in Eastern time, with the date when not today', () => {
+    expect(tradedAt(preMarket.at, now)).toBe(' (9:23 AM ET)')
+    expect(tradedAt('2026-12-03T21:59:30Z', now)).toBe(' (Dec 3, 4:59 PM ET)')
+    expect(tradedAt('', now)).toBe('')
+    expect(tradedAt('not a time', now)).toBe('')
+  })
+
+  it("explains this morning's refused NVDA stop", () => {
+    expect(sellStopPriceError(nvdaStop, preMarket, now)).toBe(
+      "NVDA last traded at $139.46 (9:23 AM ET). A sell stop has to be below that, so the broker won't take this $141.00 stop. Type a lower price in Trigger, or remove this order."
+    )
+  })
+
+  it('refuses a stop at the price, and passes one a cent below it', () => {
+    expect(sellStopPriceError({ ...nvdaStop, triggerPrice: 139.46 }, preMarket, now)).not.toBeNull()
+    expect(sellStopPriceError({ ...nvdaStop, triggerPrice: 139.45 }, preMarket, now)).toBeNull()
+  })
+
+  it('stays quiet without a price, without a stop price, and for other orders', () => {
+    expect(sellStopPriceError(nvdaStop, null, now)).toBeNull()
+    expect(sellStopPriceError(nvdaStop, undefined, now)).toBeNull()
+    expect(sellStopPriceError(nvdaStop, { price: 0, at: '' }, now)).toBeNull()
+    expect(sellStopPriceError({ ...nvdaStop, triggerPrice: 0 }, preMarket, now)).toBeNull()
+    expect(sellStopPriceError({ ...nvdaStop, orderType: 'TRAILING_STOP', trailPercent: 5 }, preMarket, now)).toBeNull()
   })
 })
